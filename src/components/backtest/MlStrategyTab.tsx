@@ -39,6 +39,9 @@ interface DatasetOption {
   name: string;
   exchange: string;
   timeframe: string;
+  start_time?: string | number;
+  end_time?: string | number;
+  days?: number | null;
   symbol_count: number;
   total_candles: number;
   chunk_count: number;
@@ -240,8 +243,15 @@ export const MlStrategyTab: React.FC<MlStrategyTabProps> = ({
   // Training Studio form state (v10 zero-overfit bidirectional defaults)
   const [datasetId, setDatasetId] = useState('');
   const [modelName, setModelName] = useState('مدل XT 5m ZigZag ML v10 دوجهته');
+  const [atrPeriod, setAtrPeriod] = useState(17);
   const [minCandles, setMinCandles] = useState(4);
   const [atrMultiplier, setAtrMultiplier] = useState(3.5);
+  const [minCandlesForLongLeg, setMinCandlesForLongLeg] = useState(12);
+  const [longLegAtrMultiplier, setLongLegAtrMultiplier] = useState(15);
+  const [minCandlesForBlueLeg, setMinCandlesForBlueLeg] = useState(7);
+  const [blueLegAtrMultiplier, setBlueLegAtrMultiplier] = useState(4.75);
+  const [maxBlueLegPercent, setMaxBlueLegPercent] = useState(95);
+  const [maxBreakoutAtrMultiplier, setMaxBreakoutAtrMultiplier] = useState(4);
   const [slAtrMult, setSlAtrMult] = useState(5.5);
   const [minSlPct, setMinSlPct] = useState(4.5);
   const [targetRR, setTargetRR] = useState(1.60);
@@ -249,8 +259,9 @@ export const MlStrategyTab: React.FC<MlStrategyTabProps> = ({
   const [beTriggerR, setBeTriggerR] = useState(0.45);
   const [beLockR, setBeLockR] = useState(0.15);
   const [timeStopCandles, setTimeStopCandles] = useState(168);
+  const [minAtrPct, setMinAtrPct] = useState(0.30);
   const [minStretchPct, setMinStretchPct] = useState(4.75);
-  const [numTrees, setNumTrees] = useState(120);
+  const [numTrees, setNumTrees] = useState(115);
   const [maxDepth, setMaxDepth] = useState(1);
   const [l2Lambda, setL2Lambda] = useState(220);
   const [topPercent, setTopPercent] = useState(4.0);
@@ -280,14 +291,21 @@ export const MlStrategyTab: React.FC<MlStrategyTabProps> = ({
   const syncStudioFromModel = useCallback((model: ZigZagMlModel, availableDatasets?: DatasetOption[], preferredDsId?: string | null) => {
     const zp = model.zigzagParams;
     if (zp) {
+      setAtrPeriod(zp.atrPeriod ?? 17);
       setMinCandles(zp.minCandles ?? 4);
       setAtrMultiplier(zp.atrMultiplier ?? 3.5);
+      setMinCandlesForLongLeg(zp.minCandlesForLongLeg ?? 12);
+      setLongLegAtrMultiplier(zp.longLegAtrMultiplier ?? 15);
+      setMinCandlesForBlueLeg(zp.minCandlesForBlueLeg ?? 7);
+      setBlueLegAtrMultiplier(zp.blueLegAtrMultiplier ?? 4.75);
+      setMaxBlueLegPercent(zp.maxBlueLegPercent ?? 95);
+      setMaxBreakoutAtrMultiplier(zp.maxBreakoutAtrMultiplier ?? 4);
     }
     const nextSl = model.slAtrMult ?? 5.5;
     const nextRR =
       model.targetRR && model.targetRR > 0
         ? Number(model.targetRR.toFixed(2))
-        : (nextSl > 0 && model.tpAtrMult > 0 ? Number((model.tpAtrMult / nextSl).toFixed(2)) : 1.45);
+        : (nextSl > 0 && model.tpAtrMult > 0 ? Number((model.tpAtrMult / nextSl).toFixed(2)) : 1.60);
     const nextTp =
       model.tpAtrMult && model.tpAtrMult > 0
         ? Number(model.tpAtrMult.toFixed(2))
@@ -300,8 +318,9 @@ export const MlStrategyTab: React.FC<MlStrategyTabProps> = ({
     setBeTriggerR(model.beTriggerR ?? 0.45);
     setBeLockR(model.beLockR ?? 0.15);
     setTimeStopCandles(model.timeStopCandles ?? 168);
+    setMinAtrPct(model.minAtrPct ?? 0.30);
     setMinStretchPct(model.minStretchPct ?? 4.75);
-    setNumTrees(Array.isArray(model.trees) && model.trees.length > 0 ? Math.max(20, Math.min(200, model.trees.length)) : 120);
+    setNumTrees(Array.isArray(model.trees) && model.trees.length > 0 ? Math.max(20, Math.min(200, model.trees.length)) : 115);
     setMaxDepth(inferModelMaxDepth(model));
     setL2Lambda(model.l2Lambda ?? 220);
     setTopPercent(model.topPercent ?? 4.0);
@@ -410,6 +429,9 @@ export const MlStrategyTab: React.FC<MlStrategyTabProps> = ({
               }
             }
             await fetchMlState();
+            try {
+              window.dispatchEvent(new CustomEvent('ml-active-model-updated'));
+            } catch {}
           }
         }
       } catch {}
@@ -439,15 +461,15 @@ export const MlStrategyTab: React.FC<MlStrategyTabProps> = ({
         body: JSON.stringify({
           datasetId,
           modelName: modelName.trim() || 'مدل XT 5m ZigZag ML v10 دوجهته',
-          atrPeriod: 17,
+          atrPeriod,
           minCandles,
           atrMultiplier,
-          minCandlesForLongLeg: 12,
-          longLegAtrMultiplier: 15,
-          minCandlesForBlueLeg: 7,
-          blueLegAtrMultiplier: 4.75,
-          maxBlueLegPercent: 95,
-          maxBreakoutAtrMultiplier: 4,
+          minCandlesForLongLeg,
+          longLegAtrMultiplier,
+          minCandlesForBlueLeg,
+          blueLegAtrMultiplier,
+          maxBlueLegPercent,
+          maxBreakoutAtrMultiplier,
           slAtrMult,
           minSlPct,
           targetRR,
@@ -455,7 +477,7 @@ export const MlStrategyTab: React.FC<MlStrategyTabProps> = ({
           beTriggerR,
           beLockR,
           timeStopCandles,
-          minAtrPct: 0.30,
+          minAtrPct,
           minStretchPct,
           numTrees,
           learningRate: 1.0,
@@ -505,11 +527,14 @@ export const MlStrategyTab: React.FC<MlStrategyTabProps> = ({
         setActiveMlModel(data.activeModel);
         syncStudioFromModel(data.activeModel);
         onActiveModelChanged?.(data.activeModel);
+        try {
+          window.dispatchEvent(new CustomEvent('ml-active-model-updated', { detail: data.activeModel }));
+        } catch {}
       }
       await fetchMlState(true);
       setFeedback({
         type: 'success',
-        text: 'مدل انتخاب‌شده فعال شد و تمام پارامترهای آن در استودیوی آموزشی بارگذاری شدند.',
+        text: 'مدل انتخاب‌شده فعال شد، تمام پارامترهای آن بارگذاری شد و ترید زنده (استراتژی ۴) بلافاصله روی آن همگام گردید.',
       });
     } catch (err: any) {
       setFeedback({ type: 'error', text: err?.message || 'خطا در فعال‌سازی' });
@@ -880,9 +905,10 @@ export const MlStrategyTab: React.FC<MlStrategyTabProps> = ({
                   datasets.map((d) => {
                     const srcLabel = d.source === 'local' ? 'کش سرور' : d.source === 'buffer' ? 'حافظه اسکن' : 'PostgreSQL';
                     const dsLabel = d.name && !d.name.startsWith('range_') ? d.name : `${(d.exchange || 'xt').toUpperCase()} ${d.timeframe}`;
+                    const daysLabel = d.days ? ` • ${d.days} روزه` : '';
                     return (
                       <option key={d.id} value={d.id}>
-                        {dsLabel} — {d.symbol_count} نماد ({formatDatasetCandles(d.total_candles)} کندل) [{srcLabel}]
+                        {dsLabel}{daysLabel} — {d.symbol_count} نماد ({formatDatasetCandles(d.total_candles)} کندل) [{srcLabel}]
                       </option>
                     );
                   })
@@ -901,11 +927,22 @@ export const MlStrategyTab: React.FC<MlStrategyTabProps> = ({
               />
             </label>
           </div>
-          {datasets.length === 0 && (
+          {datasets.length === 0 ? (
             <div className="rounded-lg bg-amber-950/25 border border-amber-500/35 px-3 py-2 text-[11px] text-amber-200 leading-relaxed">
-              برای آموزش مدل جدید، ابتدا از تب <strong>اسکن دستی</strong> یک بازه کندل (مثلاً ۱ ماه اخیر) را اسکن کنید تا دیتاست به‌صورت خودکار در PostgreSQL یا کش سرور ذخیره شود. مدل آماده فعلی (<span className="font-mono">v{activeModel.version || 10}</span>) بدون نیاز به دیتاست کندل در ترید زنده و بکتست کار می‌کند.
+              برای آموزش مدل جدید، ابتدا از تب <strong>اسکن دستی</strong> یک بازه کندل (مثلاً ۱ ماه یا ۳ ماه اخیر) را اسکن کنید تا دیتاست به‌صورت خودکار در PostgreSQL یا حافظه دائمی سرور ذخیره شود. مدل آماده فعلی (<span className="font-mono">v{activeModel.version || 10}</span>) بدون نیاز به دیتاست کندل در ترید زنده و بکتست کار می‌کند.
             </div>
-          )}
+          ) : (() => {
+            const selectedDs = datasets.find((d) => d.id === datasetId);
+            const differsFromActive =
+              selectedDs &&
+              (selectedDs.id !== activeModel.datasetId ||
+                (activeModel.metrics?.totalSymbols && Math.abs((selectedDs.symbol_count || 0) - activeModel.metrics.totalSymbols) > 20));
+            return differsFromActive ? (
+              <div className="rounded-lg bg-sky-950/25 border border-sky-500/30 px-3 py-2 text-[11px] text-sky-200 leading-relaxed">
+                توجه: مدل آماده v{activeModel.version || 10} روی <strong>۹۰ روز از {activeModel.metrics?.totalSymbols || 497} نماد XT ({activeModel.metrics?.totalEvents?.toLocaleString('en-US') || '10,367'} رویداد)</strong> آموزش دیده است. دیتاست انتخابی فعلی <strong>{selectedDs.symbol_count} نماد{selectedDs.days ? ` (${selectedDs.days} روزه)` : ''}</strong> دارد؛ بنابراین حتی با پارامترهای یکسان، تقسیم‌بندی زمانی Train/Val/OOS، آستانه امتیاز و آمار OOS متناسب با همین دیتاست جدید محاسبه می‌شود.
+              </div>
+            ) : null;
+          })()}
 
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 text-xs">
             <label className="space-y-1">
@@ -1015,7 +1052,7 @@ export const MlStrategyTab: React.FC<MlStrategyTabProps> = ({
             </label>
 
             <label className="space-y-1">
-              <span className="text-[10px] text-slate-400">فیلتر نخبگان (Top Ratio)</span>
+              <span className="text-[10px] text-slate-400">فیلتر نخبگان (Top Ratio %)</span>
               <input
                 type="number"
                 step="0.5"
@@ -1028,26 +1065,30 @@ export const MlStrategyTab: React.FC<MlStrategyTabProps> = ({
               />
             </label>
             <label className="space-y-1">
-              <span className="text-[10px] text-slate-400">تعداد درخت (Trees)</span>
+              <span className="text-[10px] text-slate-400">حداقل کشیدگی (Stretch %)</span>
               <input
                 type="number"
-                min={20}
-                max={120}
-                value={numTrees}
-                onChange={(e) => setNumTrees(Number(e.target.value))}
+                step="0.25"
+                min={0}
+                max={15}
+                value={minStretchPct}
+                onChange={(e) => setMinStretchPct(Number(e.target.value))}
                 disabled={jobStatus.isRunning}
+                title="حداقل فاصله درصدی شکست از EMA200 (مقدار پیش‌فرض v10: 4.75%)"
                 className="w-full rounded-lg bg-[#0b0e14] border border-slate-700/80 px-2 py-1.5 font-mono text-slate-100"
               />
             </label>
             <label className="space-y-1">
-              <span className="text-[10px] text-slate-400">عمق درخت (Max Depth)</span>
+              <span className="text-[10px] text-slate-400">حداقل نوسان ATR (%)</span>
               <input
                 type="number"
-                min={1}
-                max={4}
-                value={maxDepth}
-                onChange={(e) => setMaxDepth(Number(e.target.value))}
+                step="0.05"
+                min={0.1}
+                max={2.0}
+                value={minAtrPct}
+                onChange={(e) => setMinAtrPct(Number(e.target.value))}
                 disabled={jobStatus.isRunning}
+                title="حداقل درصد ATR به قیمت برای ورود به مجموعه آموزش (مقدار v10: 0.30%)"
                 className="w-full rounded-lg bg-[#0b0e14] border border-slate-700/80 px-2 py-1.5 font-mono text-slate-100"
               />
             </label>
@@ -1055,7 +1096,7 @@ export const MlStrategyTab: React.FC<MlStrategyTabProps> = ({
               <span className="text-[10px] text-slate-400">رگولاریزاسیون L2</span>
               <input
                 type="number"
-                min={100}
+                min={60}
                 max={2000}
                 value={l2Lambda}
                 onChange={(e) => setL2Lambda(Number(e.target.value))}
@@ -1076,6 +1117,12 @@ export const MlStrategyTab: React.FC<MlStrategyTabProps> = ({
                 <option value="win_prob">احتمال برد (Win Prob)</option>
               </select>
             </label>
+            <div className="space-y-1 sm:col-span-2 lg:col-span-1">
+              <span className="text-[10px] text-slate-400">معماری ضد-اورفیت</span>
+              <div className="w-full rounded-lg bg-[#0b0e14] border border-slate-800 px-2 py-1.5 font-mono text-[11px] text-slate-300 text-center" title="معماری v10 به‌صورت خودکار استامپ‌های یکنوای عمق ۱ (۲۲ ویژگی × ۷ باکت) می‌سازد">
+                Depth {maxDepth} • Stumps
+              </div>
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">

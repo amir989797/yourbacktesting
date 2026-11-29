@@ -1993,11 +1993,23 @@ export function runStrategy4MlBacktest(
 
     const positionSize = sizing.quantizedPositionSize;
     const positionValue = sizing.positionValue;
-    if (positionSize <= 0 || positionValue <= 0) continue;
+    if (positionSize <= 0 || positionValue <= 0) {
+      config.onBlockedTrade?.({
+        candleIdx: entryCandleIdx,
+        reason: 'risk_budget',
+        detail: `${config.symbol || ''}: budget=${riskAmount.toFixed(2)}$`,
+      });
+      continue;
+    }
 
     const realizedRisk = sizing.actualLossAtSL > 0 ? sizing.actualLossAtSL : riskAmount;
     const posToRiskRatio = riskAmount > 0 ? parseFloat((positionValue / riskAmount).toFixed(2)) : 0;
     if (maxPosRatio > 0 && posToRiskRatio > maxPosRatio) {
+      config.onBlockedTrade?.({
+        candleIdx: entryCandleIdx,
+        reason: 'pos_ratio',
+        detail: `${config.symbol || ''}: ratio=${posToRiskRatio}x > ${maxPosRatio}x`,
+      });
       continue;
     }
 

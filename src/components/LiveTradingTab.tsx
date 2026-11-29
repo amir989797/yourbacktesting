@@ -790,6 +790,7 @@ export const LiveTradingTab: React.FC<LiveTradingTabProps> = ({
   const [serverLastRunAt, setServerLastRunAt] = useState<string | null>(null);
   const [serverLastDurationMs, setServerLastDurationMs] = useState<number | null>(null);
   const [isTogglingServer, setIsTogglingServer] = useState<boolean>(false);
+  const [isApplyingMlPreset, setIsApplyingMlPreset] = useState<boolean>(false);
   const [serverActiveConfig, setServerActiveConfig] = useState<any | null>(null);
   const [activeMlModelSummary, setActiveMlModelSummary] = useState<any | null>(null);
   const [serverExecutionLogs, setServerExecutionLogs] = useState<any[]>([]);
@@ -1311,6 +1312,17 @@ export const LiveTradingTab: React.FC<LiveTradingTabProps> = ({
     }
   }, []);
 
+  // همگام‌سازی فوری هنگام تغییر یا فعال‌سازی مدل در صفحه یادگیری ماشین (ML)
+  useEffect(() => {
+    const onMlModelUpdated = () => {
+      void fetchServerScannerStatus();
+    };
+    window.addEventListener('ml-active-model-updated', onMlModelUpdated);
+    return () => {
+      window.removeEventListener('ml-active-model-updated', onMlModelUpdated);
+    };
+  }, [fetchServerScannerStatus]);
+
   // Trigger on-demand immediate scan on server backend (100% server-side execution)
   const handleTriggerServerScanNow = useCallback(async () => {
     if (isScanningNow) return;
@@ -1373,6 +1385,93 @@ export const LiveTradingTab: React.FC<LiveTradingTabProps> = ({
       console.error('Failed to sync config to server:', err);
     }
   }, []);
+
+  // اعمال پیکربندی کامل استراتژی ۴ (ML v10 دوجهته) در اتاق ترید زنده روی تمام ارزهای مجاز XT
+  const handleApplyMlV10LivePreset = useCallback(async () => {
+    if (isApplyingMlPreset) return;
+    setIsApplyingMlPreset(true);
+    try {
+      if (exchange !== 'xt' && typeof onSelectExchange === 'function') {
+        onSelectExchange('xt');
+      }
+      setSelectedStrategy('strategy_4_ml_zigzag');
+      const targetTf = (activeMlModelSummary?.timeframe || '5m') as Timeframe;
+      setSelectedTimeframes([targetTf]);
+      setTradeTimeframe(targetTf);
+      setNoConcurrentPositions(true);
+      setAllowMultiplePerTimeframe(false);
+      setEntryCommissionPercent(0.06);
+      setExitCommissionPercent(0.06);
+      setSlSlippagePercent(0.04);
+      setTimeStopEnabled(true);
+      if (activeMlModelSummary?.timeStopCandles) {
+        setTimeStopCandles(activeMlModelSummary.timeStopCandles);
+      }
+      try {
+        localStorage.setItem('livetrade_timeframes', JSON.stringify([targetTf]));
+        localStorage.setItem('livetrade_no_concurrent_positions', 'true');
+        localStorage.setItem('livetrade_allow_multiple_per_tf', 'false');
+        localStorage.setItem('livetrade_sl_slippage_percent', '0.04');
+      } catch {}
+
+      let xtOpenApiSymbols = selectedSymbols;
+      try {
+        const res = await fetch('/api/market/pairs?exchange=xt');
+        const data = await res.json();
+        if (data?.success && Array.isArray(data.pairs) && data.pairs.length > 0) {
+          const valid = data.pairs
+            .filter(
+              (p: any) =>
+                p.symbol &&
+                !isXtExcludedSymbol(p.symbol) &&
+                p.isApiSupported !== false &&
+                p.isOpenApi !== false &&
+                p.tradeSwitch !== false
+            )
+            .map((p: any) => p.symbol);
+          if (valid.length > 0) {
+            xtOpenApiSymbols = valid;
+            setSelectedSymbols(valid);
+            setTempSelectedSymbols(new Set(valid));
+            try {
+              localStorage.setItem('livetrade_selected_symbols', JSON.stringify(valid));
+            } catch {}
+          }
+        }
+      } catch {}
+
+      await syncConfigToServer({
+        strategyId: 'strategy_4_ml_zigzag',
+        exchange: 'xt',
+        timeframe: targetTf,
+        timeframes: [targetTf],
+        symbols: xtOpenApiSymbols,
+        noConcurrentPositions: true,
+        allowMultiplePerTimeframe: false,
+        entryCommissionPercent: 0.06,
+        exitCommissionPercent: 0.06,
+        slSlippagePercent: 0.04,
+        timeStopEnabled: true,
+        timeStopCandles: activeMlModelSummary?.timeStopCandles || 168,
+      });
+
+      addLog(
+        'success',
+        `🧠 پیکربندی کامل استراتژی ۴ (ML v${activeMlModelSummary?.version || 10}) روی ${xtOpenApiSymbols.length} ارز مجاز XT (${targetTf} • تک‌پوزیشن • کارمزد 0.06% + اسلیپیج 0.04%) اعمال و در سرور ذخیره شد.`
+      );
+      showToast(`✅ ML v${activeMlModelSummary?.version || 10} روی ${xtOpenApiSymbols.length} ارز XT (${targetTf}) تنظیم شد!`);
+    } finally {
+      setIsApplyingMlPreset(false);
+    }
+  }, [
+    isApplyingMlPreset,
+    exchange,
+    onSelectExchange,
+    activeMlModelSummary,
+    selectedSymbols,
+    syncConfigToServer,
+    addLog,
+  ]);
 
   // Run instant Test Live Trade with $0.10 Risk on exchange
   const handleRunTestTrade = async (symbolToTest?: string) => {
@@ -1949,8 +2048,10 @@ export const LiveTradingTab: React.FC<LiveTradingTabProps> = ({
                   </strong></span>
                   {serverActiveConfig.strategyId === 'strategy_4_ml_zigzag' && activeMlModelSummary ? (
                     <>
+                      <span>• مدل: <strong className="text-emerald-300">v{activeMlModelSummary.version} ({activeMlModelSummary.sideFilter === 'BOTH' ? 'دوجهته' : activeMlModelSummary.sideFilter} • Score≥{activeMlModelSummary.scoreThreshold})</strong></span>
                       <span>• R:R مدل ML: <strong className="text-emerald-300">1:{activeMlModelSummary.targetRR}</strong></span>
                       <span>• SL مدل ML: <strong className="text-rose-300">max({activeMlModelSummary.minSlPct}%, {activeMlModelSummary.slAtrMult}×ATR)</strong></span>
+                      <span>• BE: <strong className="text-cyan-300">+{activeMlModelSummary.beTriggerR}R → +{activeMlModelSummary.beLockR}R</strong></span>
                       <span>• Time-Stop مدل ML: <strong className="text-cyan-300">{activeMlModelSummary.timeStopCandles}c</strong></span>
                       <span>• حداقل ATR/کشیدگی: <strong className="text-emerald-300">{activeMlModelSummary.minAtrPct}% / {activeMlModelSummary.minStretchPct}%</strong></span>
                     </>
@@ -2324,119 +2425,173 @@ export const LiveTradingTab: React.FC<LiveTradingTabProps> = ({
             </div>
 
             {selectedStrategy === 'strategy_4_ml_zigzag' && (
-              <div className="px-3 py-2 rounded-xl bg-emerald-950/35 border border-emerald-500/35 text-[11px] text-emerald-300 leading-relaxed">
-                در استراتژی ۴ (ML)، تمام پارامترهای زیگزاگ، حدضرر/تارگت (R:R)، خروج زمانی (Time-Stop) و فیلتر نوسان/کشیدگی به‌صورت خودکار از مدل هوش مصنوعی فعال خوانده می‌شوند و مقادیر دستی زیگزاگ زیر روی آن اثری ندارند؛ فقط سرمایه/ریسک، کارمزد/اسلیپیج، نسبت حجم/ریسک، حالت تک‌پوزیشن، تایم‌فریم و لیست ارزها از تنظیمات دستی این صفحه اعمال می‌شوند.
+              <div className="p-3 rounded-xl bg-emerald-950/35 border border-emerald-500/35 text-[11px] text-emerald-200 leading-relaxed space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-bold text-emerald-300 flex items-center gap-1.5">
+                    <Sparkles className="w-4 h-4 text-emerald-400 shrink-0" />
+                    <span>
+                      مدل فعال همگام‌شده: {activeMlModelSummary ? `${activeMlModelSummary.name} (v${activeMlModelSummary.version} • ${activeMlModelSummary.timeframe})` : 'ML v10 (5m)'} — دوجهته LONG/SHORT • کشیدگی ≥{activeMlModelSummary?.minStretchPct ?? 4.75}% • SL max({activeMlModelSummary?.minSlPct ?? 4.5}%, {activeMlModelSummary?.slAtrMult ?? 5.5}×ATR) • R:R 1:{activeMlModelSummary?.targetRR ?? 1.6} • سر‌به‌سر +{activeMlModelSummary?.beTriggerR ?? 0.45}R→+{activeMlModelSummary?.beLockR ?? 0.15}R • Time-Stop {activeMlModelSummary?.timeStopCandles ?? 168} کندل
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleApplyMlV10LivePreset}
+                    disabled={isApplyingMlPreset}
+                    className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-black font-extrabold text-[11px] flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-50 shrink-0"
+                  >
+                    {isApplyingMlPreset ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Zap className="w-3.5 h-3.5" />}
+                    <span>اعمال پیکربندی کامل ML v{activeMlModelSummary?.version || 10} (کل ارزهای XT • {activeMlModelSummary?.timeframe || '5m'})</span>
+                  </button>
+                </div>
+                <p className="text-emerald-200/85">
+                  تمام پارامترهای زیگزاگ، حدضرر/تارگت، محافظ سر‌به‌سر و Time-Stop به‌صورت خودکار و لحظه‌ای از مدل فعال صفحه ML خوانده می‌شوند (معاملات بازِ قبلی با تنظیمات زمان ورودِ خودشان مدیریت می‌شوند)؛ فقط سرمایه/ریسک، کارمزد/اسلیپیج، نسبت حجم/ریسک، تک‌پوزیشن، تایم‌فریم و لیست ارزها از این صفحه اعمال می‌شوند.
+                </p>
+                {activeMlModelSummary?.timeframe && !selectedTimeframes.includes(activeMlModelSummary.timeframe as Timeframe) && (
+                  <div className="px-2.5 py-1.5 rounded-lg bg-rose-950/55 border border-rose-500/45 text-rose-200 flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      ⚠️ عدم تطابق تایم‌فریم: مدل فعال ML برای <strong>{activeMlModelSummary.timeframe}</strong> آموزش دیده اما در تایم‌فریم‌های انتخابی شما ({selectedTimeframes.join(', ')}) وجود ندارد.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const tf = activeMlModelSummary.timeframe as Timeframe;
+                        setSelectedTimeframes([tf]);
+                        setTradeTimeframe(tf);
+                        try { localStorage.setItem('livetrade_timeframes', JSON.stringify([tf])); } catch {}
+                        syncConfigToServer({ timeframe: tf, timeframes: [tf] });
+                      }}
+                      className="px-2 py-0.5 rounded bg-rose-500/30 hover:bg-rose-500/45 text-rose-100 font-bold text-[10px] cursor-pointer"
+                    >
+                      تنظیم تایم‌فریم روی {activeMlModelSummary.timeframe}
+                    </button>
+                  </div>
+                )}
+                {selectedSymbols.length < 50 && (
+                  <div className="px-2.5 py-1.5 rounded-lg bg-amber-950/50 border border-amber-500/40 text-amber-200">
+                    ⚠️ توجه: واچ‌لیست فعلی فقط <strong>{selectedSymbols.length}</strong> ارز دارد؛ برای تطابق با کل بازار کریپتوی XT دکمه «اعمال پیکربندی کامل» بالا را بزنید.
+                  </div>
+                )}
               </div>
             )}
 
             {/* گرید پارامترهای جامع ۱۲ گانه استراتژی ۲ و ۱ */}
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5 pt-1 text-xs">
-              <div className="bg-[#141924] p-2.5 rounded-xl border border-[#242f42]">
-                <span className="text-[10px] text-gray-400 block">۱. دوره ATR:</span>
+              <div className={`bg-[#141924] p-2.5 rounded-xl border border-[#242f42] ${selectedStrategy === 'strategy_4_ml_zigzag' ? 'opacity-50' : ''}`}>
+                <span className="text-[10px] text-gray-400 block">۱. دوره ATR{selectedStrategy === 'strategy_4_ml_zigzag' ? ' (خودکار ML)' : ''}:</span>
                 <input
                   type="number"
+                  disabled={selectedStrategy === 'strategy_4_ml_zigzag'}
                   value={atrPeriod}
                   onChange={(e) => setAtrPeriod(parseInt(e.target.value, 10) || 24)}
-                  className="w-full mt-1 px-2 py-0.5 bg-[#0e121a] border border-[#2c374c] rounded text-cyan-300 font-mono text-center font-bold"
+                  className="w-full mt-1 px-2 py-0.5 bg-[#0e121a] border border-[#2c374c] rounded text-cyan-300 font-mono text-center font-bold disabled:cursor-not-allowed"
                 />
               </div>
 
-              <div className="bg-[#141924] p-2.5 rounded-xl border border-[#242f42]">
-                <span className="text-[10px] text-gray-400 block">۲. ضریب ATR:</span>
+              <div className={`bg-[#141924] p-2.5 rounded-xl border border-[#242f42] ${selectedStrategy === 'strategy_4_ml_zigzag' ? 'opacity-50' : ''}`}>
+                <span className="text-[10px] text-gray-400 block">۲. ضریب ATR{selectedStrategy === 'strategy_4_ml_zigzag' ? ' (خودکار ML)' : ''}:</span>
                 <input
                   type="number"
                   step={0.1}
+                  disabled={selectedStrategy === 'strategy_4_ml_zigzag'}
                   value={atrMultiplier}
                   onChange={(e) => setAtrMultiplier(parseFloat(e.target.value) || 2.4)}
-                  className="w-full mt-1 px-2 py-0.5 bg-[#0e121a] border border-[#2c374c] rounded text-cyan-300 font-mono text-center font-bold"
+                  className="w-full mt-1 px-2 py-0.5 bg-[#0e121a] border border-[#2c374c] rounded text-cyan-300 font-mono text-center font-bold disabled:cursor-not-allowed"
                 />
               </div>
 
-              <div className="bg-[#141924] p-2.5 rounded-xl border border-[#242f42]">
-                <span className="text-[10px] text-gray-400 block">۳. حداقل کندل لگ:</span>
+              <div className={`bg-[#141924] p-2.5 rounded-xl border border-[#242f42] ${selectedStrategy === 'strategy_4_ml_zigzag' ? 'opacity-50' : ''}`}>
+                <span className="text-[10px] text-gray-400 block">۳. حداقل کندل لگ{selectedStrategy === 'strategy_4_ml_zigzag' ? ' (خودکار ML)' : ''}:</span>
                 <input
                   type="number"
+                  disabled={selectedStrategy === 'strategy_4_ml_zigzag'}
                   value={minCandles}
                   onChange={(e) => setMinCandles(parseInt(e.target.value, 10) || 2)}
-                  className="w-full mt-1 px-2 py-0.5 bg-[#0e121a] border border-[#2c374c] rounded text-cyan-300 font-mono text-center font-bold"
+                  className="w-full mt-1 px-2 py-0.5 bg-[#0e121a] border border-[#2c374c] rounded text-cyan-300 font-mono text-center font-bold disabled:cursor-not-allowed"
                 />
               </div>
 
-              <div className="bg-[#141924] p-2.5 rounded-xl border border-[#242f42]">
-                <span className="text-[10px] text-amber-300/90 block font-bold">۴. کندل لگ بلند:</span>
+              <div className={`bg-[#141924] p-2.5 rounded-xl border border-[#242f42] ${selectedStrategy === 'strategy_4_ml_zigzag' ? 'opacity-50' : ''}`}>
+                <span className="text-[10px] text-amber-300/90 block font-bold">۴. کندل لگ بلند{selectedStrategy === 'strategy_4_ml_zigzag' ? ' (خودکار ML)' : ''}:</span>
                 <input
                   type="number"
+                  disabled={selectedStrategy === 'strategy_4_ml_zigzag'}
                   value={minCandlesForLongLeg}
                   onChange={(e) => setMinCandlesForLongLeg(parseInt(e.target.value, 10) || 10)}
-                  className="w-full mt-1 px-2 py-0.5 bg-[#0e121a] border border-[#2c374c] rounded text-amber-300 font-mono text-center font-bold"
+                  className="w-full mt-1 px-2 py-0.5 bg-[#0e121a] border border-[#2c374c] rounded text-amber-300 font-mono text-center font-bold disabled:cursor-not-allowed"
                   title="حداقل تعداد کندل‌های تشکیل‌دهنده لگ اصلی/مادر"
                 />
               </div>
 
-              <div className="bg-[#141924] p-2.5 rounded-xl border border-[#242f42]">
-                <span className="text-[10px] text-gray-400 block">۵. ضریب لگ بزرگ:</span>
+              <div className={`bg-[#141924] p-2.5 rounded-xl border border-[#242f42] ${selectedStrategy === 'strategy_4_ml_zigzag' ? 'opacity-50' : ''}`}>
+                <span className="text-[10px] text-gray-400 block">۵. ضریب لگ بزرگ{selectedStrategy === 'strategy_4_ml_zigzag' ? ' (خودکار ML)' : ''}:</span>
                 <input
                   type="number"
                   step={0.5}
+                  disabled={selectedStrategy === 'strategy_4_ml_zigzag'}
                   value={longLegAtrMultiplier}
                   onChange={(e) => setLongLegAtrMultiplier(parseFloat(e.target.value) || 8.0)}
-                  className="w-full mt-1 px-2 py-0.5 bg-[#0e121a] border border-[#2c374c] rounded text-cyan-300 font-mono text-center font-bold"
+                  className="w-full mt-1 px-2 py-0.5 bg-[#0e121a] border border-[#2c374c] rounded text-cyan-300 font-mono text-center font-bold disabled:cursor-not-allowed"
                 />
               </div>
 
-              <div className="bg-[#141924] p-2.5 rounded-xl border border-cyan-500/30">
-                <span className="text-[10px] text-cyan-300 block font-bold" title="حداقل کندل تشکیل‌دهنده لگ CD و EF">کندل لگ CD, EF:</span>
+              <div className={`bg-[#141924] p-2.5 rounded-xl border border-cyan-500/30 ${selectedStrategy === 'strategy_4_ml_zigzag' ? 'opacity-50' : ''}`}>
+                <span className="text-[10px] text-cyan-300 block font-bold" title="حداقل کندل تشکیل‌دهنده لگ CD و EF">کندل لگ CD, EF{selectedStrategy === 'strategy_4_ml_zigzag' ? ' (ML)' : ''}:</span>
                 <input
                   type="number"
                   min={1}
+                  disabled={selectedStrategy === 'strategy_4_ml_zigzag'}
                   value={minCandlesForBlueLeg}
                   onChange={(e) => setMinCandlesForBlueLeg(parseInt(e.target.value, 10) || 1)}
-                  className="w-full mt-1 px-2 py-0.5 bg-[#0e121a] border border-[#2c374c] rounded text-cyan-300 font-mono text-center font-bold"
+                  className="w-full mt-1 px-2 py-0.5 bg-[#0e121a] border border-[#2c374c] rounded text-cyan-300 font-mono text-center font-bold disabled:cursor-not-allowed"
                 />
               </div>
 
-              <div className="bg-[#141924] p-2.5 rounded-xl border border-blue-500/30">
-                <span className="text-[10px] text-blue-300 block font-bold" title="ضریب ATR لگ CD و EF">ضریب لگ CD, EF:</span>
+              <div className={`bg-[#141924] p-2.5 rounded-xl border border-blue-500/30 ${selectedStrategy === 'strategy_4_ml_zigzag' ? 'opacity-50' : ''}`}>
+                <span className="text-[10px] text-blue-300 block font-bold" title="ضریب ATR لگ CD و EF">ضریب لگ CD, EF{selectedStrategy === 'strategy_4_ml_zigzag' ? ' (ML)' : ''}:</span>
                 <input
                   type="number"
                   min={0.1}
                   step={0.25}
+                  disabled={selectedStrategy === 'strategy_4_ml_zigzag'}
                   value={blueLegAtrMultiplier}
                   onChange={(e) => setBlueLegAtrMultiplier(parseFloat(e.target.value) || 0.1)}
-                  className="w-full mt-1 px-2 py-0.5 bg-[#0e121a] border border-[#2c374c] rounded text-blue-300 font-mono text-center font-bold"
+                  className="w-full mt-1 px-2 py-0.5 bg-[#0e121a] border border-[#2c374c] rounded text-blue-300 font-mono text-center font-bold disabled:cursor-not-allowed"
                 />
               </div>
 
-              <div className="bg-[#141924] p-2.5 rounded-xl border border-[#242f42]">
-                <span className="text-[10px] text-gray-400 block">۶. سقف لگ آبی (%):</span>
+              <div className={`bg-[#141924] p-2.5 rounded-xl border border-[#242f42] ${selectedStrategy === 'strategy_4_ml_zigzag' ? 'opacity-50' : ''}`}>
+                <span className="text-[10px] text-gray-400 block">۶. سقف لگ آبی (%){selectedStrategy === 'strategy_4_ml_zigzag' ? ' (ML)' : ''}:</span>
                 <input
                   type="number"
+                  disabled={selectedStrategy === 'strategy_4_ml_zigzag'}
                   value={maxBlueLegPercent}
                   onChange={(e) => setMaxBlueLegPercent(parseInt(e.target.value, 10) || 50)}
-                  className="w-full mt-1 px-2 py-0.5 bg-[#0e121a] border border-[#2c374c] rounded text-cyan-300 font-mono text-center font-bold"
+                  className="w-full mt-1 px-2 py-0.5 bg-[#0e121a] border border-[#2c374c] rounded text-cyan-300 font-mono text-center font-bold disabled:cursor-not-allowed"
                   title="سقف درصد نفوذ لگ برگشتی نسبت به لگ مادر"
                 />
               </div>
 
-              <div className="bg-[#141924] p-2.5 rounded-xl border border-[#242f42]">
-                <span className="text-[10px] text-amber-300/90 block font-bold">۷. سقف شکست ATR:</span>
+              <div className={`bg-[#141924] p-2.5 rounded-xl border border-[#242f42] ${selectedStrategy === 'strategy_4_ml_zigzag' ? 'opacity-50' : ''}`}>
+                <span className="text-[10px] text-amber-300/90 block font-bold">۷. سقف شکست ATR{selectedStrategy === 'strategy_4_ml_zigzag' ? ' (ML)' : ''}:</span>
                 <input
                   type="number"
                   step={0.1}
+                  disabled={selectedStrategy === 'strategy_4_ml_zigzag'}
                   value={maxBreakoutAtrMultiplier}
                   onChange={(e) => setMaxBreakoutAtrMultiplier(parseFloat(e.target.value) || 3.0)}
-                  className="w-full mt-1 px-2 py-0.5 bg-[#0e121a] border border-[#2c374c] rounded text-amber-300 font-mono text-center font-bold"
+                  className="w-full mt-1 px-2 py-0.5 bg-[#0e121a] border border-[#2c374c] rounded text-amber-300 font-mono text-center font-bold disabled:cursor-not-allowed"
                   title="سقف مجاز نفوذ شکست قیمت در نقطه E نسبت به ATR"
                 />
               </div>
 
-              <div className="bg-[#141924] p-2.5 rounded-xl border border-[#242f42]">
-                <span className="text-[10px] text-amber-300/90 block font-bold">۸. سقف کندل ورود:</span>
+              <div className={`bg-[#141924] p-2.5 rounded-xl border border-[#242f42] ${selectedStrategy === 'strategy_4_ml_zigzag' ? 'opacity-50' : ''}`}>
+                <span className="text-[10px] text-amber-300/90 block font-bold">۸. سقف کندل ورود{selectedStrategy === 'strategy_4_ml_zigzag' ? ' (ورود مارکت آنی)' : ''}:</span>
                 <input
                   type="number"
+                  disabled={selectedStrategy === 'strategy_4_ml_zigzag'}
                   value={maxCandlesToEnter}
                   onChange={(e) => setMaxCandlesToEnter(parseInt(e.target.value, 10) || 35)}
-                  className="w-full mt-1 px-2 py-0.5 bg-[#0e121a] border border-[#2c374c] rounded text-amber-300 font-mono text-center font-bold"
+                  className="w-full mt-1 px-2 py-0.5 bg-[#0e121a] border border-[#2c374c] rounded text-amber-300 font-mono text-center font-bold disabled:cursor-not-allowed"
                   title="حداکثر کندل‌های معتبر برای ورود پس از تایید ستاپ قبل از انقضا"
                 />
               </div>
@@ -2621,14 +2776,15 @@ export const LiveTradingTab: React.FC<LiveTradingTabProps> = ({
                 )}
               </div>
 
-              <div className="bg-[#141924] p-2.5 rounded-xl border border-emerald-500/40">
-                <span className="text-[10px] text-emerald-300 block font-bold" title="حداقل درصد ATR به قیمت ورود در همه استراتژی‌ها (۰ = خاموش)">۱۳. حداقل ATR (%):</span>
+              <div className={`bg-[#141924] p-2.5 rounded-xl border border-emerald-500/40 ${selectedStrategy === 'strategy_4_ml_zigzag' ? 'opacity-50' : ''}`}>
+                <span className="text-[10px] text-emerald-300 block font-bold" title="حداقل درصد ATR به قیمت ورود در همه استراتژی‌ها (۰ = خاموش)">۱۳. حداقل ATR (%){selectedStrategy === 'strategy_4_ml_zigzag' ? ` (مدل: ${activeMlModelSummary?.minAtrPct ?? 0.3}%)` : ''}:</span>
                 <input
                   type="number"
                   min={0}
                   max={5}
                   step={0.05}
-                  value={minAtrPercent === 0 || minAtrPercent ? minAtrPercent : ''}
+                  disabled={selectedStrategy === 'strategy_4_ml_zigzag'}
+                  value={selectedStrategy === 'strategy_4_ml_zigzag' && activeMlModelSummary ? activeMlModelSummary.minAtrPct : (minAtrPercent === 0 || minAtrPercent ? minAtrPercent : '')}
                   onChange={(e) => {
                     const raw = e.target.value;
                     if (raw === '') {
@@ -2652,18 +2808,19 @@ export const LiveTradingTab: React.FC<LiveTradingTabProps> = ({
                       try { localStorage.setItem('livetrade_min_atr_percent', '0.25'); } catch {}
                     }
                   }}
-                  className="w-full mt-1 px-2 py-0.5 bg-[#0e121a] border border-emerald-500/30 rounded text-emerald-300 font-mono text-center font-bold text-xs"
+                  className="w-full mt-1 px-2 py-0.5 bg-[#0e121a] border border-emerald-500/30 rounded text-emerald-300 font-mono text-center font-bold text-xs disabled:cursor-not-allowed"
                   title="حداقل نوسان ATR بر حسب درصد از قیمت در لحظه ورود برای همه استراتژی‌ها (پیش‌فرض ۰.۲۵٪ — ۰ = خاموش)"
                 />
               </div>
 
-              <div className="bg-[#141924] p-2.5 rounded-xl border border-sky-500/40">
-                <span className="text-[10px] text-sky-300 block font-bold" title="آستانه RSI(14) روی پیوت در همه استراتژی‌ها (لانگ <= آستانه، شورت >= 100-آستانه — ۰ = خاموش)">۱۴. آستانه RSI پیوت:</span>
+              <div className={`bg-[#141924] p-2.5 rounded-xl border border-sky-500/40 ${selectedStrategy === 'strategy_4_ml_zigzag' ? 'opacity-50' : ''}`}>
+                <span className="text-[10px] text-sky-300 block font-bold" title="آستانه RSI(14) روی پیوت در همه استراتژی‌ها (لانگ <= آستانه، شورت >= 100-آستانه — ۰ = خاموش)">۱۴. آستانه RSI پیوت{selectedStrategy === 'strategy_4_ml_zigzag' ? ' (غیرفعال در ML)' : ''}:</span>
                 <input
                   type="number"
                   min={0}
                   max={49}
                   step={1}
+                  disabled={selectedStrategy === 'strategy_4_ml_zigzag'}
                   value={s2RsiThreshold === 0 || s2RsiThreshold ? s2RsiThreshold : ''}
                   onChange={(e) => {
                     const raw = e.target.value;
@@ -2688,18 +2845,19 @@ export const LiveTradingTab: React.FC<LiveTradingTabProps> = ({
                       try { localStorage.setItem('livetrade_s2_rsi_threshold', '38'); } catch {}
                     }
                   }}
-                  className="w-full mt-1 px-2 py-0.5 bg-[#0e121a] border border-sky-500/30 rounded text-sky-300 font-mono text-center font-bold text-xs"
+                  className="w-full mt-1 px-2 py-0.5 bg-[#0e121a] border border-sky-500/30 rounded text-sky-300 font-mono text-center font-bold text-xs disabled:cursor-not-allowed"
                   title="آستانه RSI(14) روی کندل پیوت برای همه استراتژی‌ها: لانگ ≤ آستانه و شورت ≥ (100 - آستانه)؛ پیش‌فرض ۳۸ (۰ = خاموش)"
                 />
               </div>
 
-              <div className="bg-[#141924] p-2.5 rounded-xl border border-cyan-500/40">
-                <span className="text-[10px] text-cyan-300 block font-bold" title="حداقل فاصله قیمت ورود تا پیوت قبلی بر حسب ضریب ATR (۰ = خاموش)">۱۵. فاصله ورود تا پیوت (ATR):</span>
+              <div className={`bg-[#141924] p-2.5 rounded-xl border border-cyan-500/40 ${selectedStrategy === 'strategy_4_ml_zigzag' ? 'opacity-50' : ''}`}>
+                <span className="text-[10px] text-cyan-300 block font-bold" title="حداقل فاصله قیمت ورود تا پیوت قبلی بر حسب ضریب ATR (۰ = خاموش)">۱۵. فاصله ورود تا پیوت (ATR){selectedStrategy === 'strategy_4_ml_zigzag' ? ' (غیرفعال در ML)' : ''}:</span>
                 <input
                   type="number"
                   min={0}
                   max={20}
                   step={0.25}
+                  disabled={selectedStrategy === 'strategy_4_ml_zigzag'}
                   value={minEntryPivotAtr === 0 || minEntryPivotAtr ? minEntryPivotAtr : ''}
                   onChange={(e) => {
                     const raw = e.target.value;
@@ -2724,7 +2882,7 @@ export const LiveTradingTab: React.FC<LiveTradingTabProps> = ({
                       try { localStorage.setItem('livetrade_min_entry_pivot_atr', '0'); } catch {}
                     }
                   }}
-                  className="w-full mt-1 px-2 py-0.5 bg-[#0e121a] border border-cyan-500/30 rounded text-cyan-300 font-mono text-center font-bold text-xs"
+                  className="w-full mt-1 px-2 py-0.5 bg-[#0e121a] border border-cyan-500/30 rounded text-cyan-300 font-mono text-center font-bold text-xs disabled:cursor-not-allowed"
                   title="حداقل فاصله بین قیمت ورود و پیوت قبلی بر حسب چند ATR برای همه استراتژی‌ها (پیش‌فرض ۰ = خاموش)"
                 />
               </div>
@@ -2960,42 +3118,56 @@ export const LiveTradingTab: React.FC<LiveTradingTabProps> = ({
             </div>
 
             {/* هشدار انطباق تنظیمات زنده با بکتست نهایی */}
-            {(maxCandlesToEnter !== 100 || (riskMode === 'fixed' ? riskAmountFixed : ((balance.availableBalance > 0 ? balance.availableBalance : 100) * riskPercent) / 100) < 5) && (
-              <div className="p-3 rounded-xl bg-amber-950/30 border border-amber-500/40 text-[11px] space-y-2 text-amber-100 mt-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="font-bold flex items-center gap-1.5 text-amber-300">
-                    <AlertTriangle className="w-4 h-4 shrink-0" />
-                    <span>توصیه‌های تطبیق کامل ترید زنده با بکتست:</span>
+            {(() => {
+              const effRiskUsd = riskMode === 'fixed'
+                ? riskAmountFixed
+                : ((balance.availableBalance > 0 ? balance.availableBalance : 100) * riskPercent) / 100;
+              const needsMaxCandlesWarn = selectedStrategy !== 'strategy_4_ml_zigzag' && maxCandlesToEnter !== 100;
+              const needsMlRiskWarn = selectedStrategy === 'strategy_4_ml_zigzag' && effRiskUsd < 0.55;
+              const needsSmallRiskWarn = effRiskUsd < 5;
+              if (!needsMaxCandlesWarn && !needsSmallRiskWarn) return null;
+              return (
+                <div className="p-3 rounded-xl bg-amber-950/30 border border-amber-500/40 text-[11px] space-y-2 text-amber-100 mt-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-bold flex items-center gap-1.5 text-amber-300">
+                      <AlertTriangle className="w-4 h-4 shrink-0" />
+                      <span>توصیه‌های تطبیق کامل ترید زنده با بکتست:</span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {needsMaxCandlesWarn && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMaxCandlesToEnter(100);
+                            showToast('✅ سقف کندل ورود روی 100 مطابق بکتست تنظیم شد.');
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-black font-bold text-[10px] cursor-pointer transition-colors"
+                        >
+                          تنظیم سقف کندل ورود روی ۱۰۰
+                        </button>
+                      )}
+                    </div>
                   </div>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {maxCandlesToEnter !== 100 && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setMaxCandlesToEnter(100);
-                          showToast('✅ سقف کندل ورود روی 100 مطابق بکتست تنظیم شد.');
-                        }}
-                        className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-black font-bold text-[10px] cursor-pointer transition-colors"
-                      >
-                        تنظیم سقف کندل ورود روی ۱۰۰
-                      </button>
+                  <ul className="list-disc pr-4 space-y-0.5 text-amber-200/90 leading-relaxed">
+                    {needsMaxCandlesWarn && (
+                      <li>
+                        سقف کندل ورود در زنده <strong>{maxCandlesToEnter}</strong> است (در بکتست نهایی: <strong>100</strong>).
+                      </li>
                     )}
-                  </div>
+                    {needsMlRiskWarn && (
+                      <li className="text-rose-200">
+                        <strong>هشدار اجرای استراتژی ۴:</strong> بودجه ریسک فعلی معادل <strong>${effRiskUsd.toFixed(2)}</strong> است، اما به دلیل حداقل استاپ <strong>{activeMlModelSummary?.minSlPct ?? 4.5}%</strong> در ML v10 و حداقل سفارش <strong>$5 تا $10 XT</strong>، کمترین زیان استاپ ۱ قرارداد بین <strong>$0.23 تا $0.50+</strong> است و اکثر سیگنال‌ها به‌دلیل بودجه ریسک رد می‌شوند (برای اجرا، ریسک ثابت حداقل <strong>$0.60–$1.00</strong> یا افزایش موجودی توصیه می‌شود).
+                      </li>
+                    )}
+                    {needsSmallRiskWarn && !needsMlRiskWarn && (
+                      <li>
+                        با ریسک دلاری زیر <strong>۵ دلار</strong> و کف سفارش <strong>$5 XT</strong>، رندشدن قراردادهای صحیح XT باعث نوسان نسبت حجم/ریسک و سهم کارمزد نسبت به بکتست ۱۰۰ دلاری می‌شود.
+                      </li>
+                    )}
+                  </ul>
                 </div>
-                <ul className="list-disc pr-4 space-y-0.5 text-amber-200/90 leading-relaxed">
-                  {maxCandlesToEnter !== 100 && (
-                    <li>
-                      سقف کندل ورود در زنده <strong>{maxCandlesToEnter}</strong> است (در بکتست نهایی: <strong>100</strong>).
-                    </li>
-                  )}
-                  {(riskMode === 'fixed' ? riskAmountFixed : ((balance.availableBalance > 0 ? balance.availableBalance : 100) * riskPercent) / 100) < 5 && (
-                    <li>
-                      با ریسک دلاری زیر <strong>۵ دلار</strong> و کف سفارش <strong>$5 XT</strong>، رندشدن قراردادهای صحیح XT باعث نوسان نسبت حجم/ریسک و سهم کارمزد نسبت به بکتست ۱۰۰ دلاری می‌شود.
-                    </li>
-                  )}
-                </ul>
-              </div>
-            )}
+              );
+            })()}
 
             {/* راهنمای نحوه محاسبه دقیق حجم بر اساس Step Size صرافی بایننس و XT */}
             <div className="p-2.5 rounded-xl bg-cyan-950/25 border border-cyan-800/35 text-[11px] space-y-1 text-cyan-200 mt-3">

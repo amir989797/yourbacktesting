@@ -55,6 +55,7 @@ export interface StrategyParams {
   optMinEntryPivotAtr?: number;
   disableCapitalCompounding?: boolean; // در ارزیابی لایو، تغییر سرمایه شبیه‌سازی‌شده گذشته روی بالانس لحظه‌ای فعلی اثر نگذارد
   timeframe?: string; // تایم‌فریم فعال (5m, 15m, 1h, 4h) برای تطبیق خودکار مقیاس تایم‌بالاتر در استراتژی ML
+  onBlockedTrade?: (info: { candleIdx: number; reason: 'risk_budget' | 'pos_ratio'; detail?: string }) => void;
 }
 
 export type StrategyConfig = StrategyParams;

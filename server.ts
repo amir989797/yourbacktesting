@@ -820,6 +820,7 @@ export interface XtSymbolMeta {
   multiplierUp: number;
   multiplierDown: number;
   marketTakeBound: number;
+  maxLeverage?: number;
 }
 
 let xtSymbolsMetaCache: Map<string, XtSymbolMeta> = new Map();
@@ -850,9 +851,27 @@ async function getXtSymbolsOpenApiMap(): Promise<Map<string, XtSymbolMeta>> {
   }
   try {
     const url = `https://${XT_FAPI_HOST}/future/market/v1/public/symbol/list`;
-    const res = await fetch(url, { signal: AbortSignal.timeout(10000) });
+    const bracketUrl = `https://${XT_FAPI_HOST}/future/market/v1/public/leverage/bracket/list`;
+    const [res, bracketRes] = await Promise.all([
+      fetch(url, { signal: AbortSignal.timeout(10000) }),
+      fetch(bracketUrl, { signal: AbortSignal.timeout(10000) }).catch(() => null),
+    ]);
     if (!res.ok) return xtSymbolsMetaCache;
     const data = await res.json();
+    const maxLeverageMap = new Map<string, number>();
+    if (bracketRes && bracketRes.ok) {
+      try {
+        const bData = await bracketRes.json();
+        const bItems = Array.isArray(bData?.result) ? bData.result : [];
+        for (const bi of bItems) {
+          const bSym = String(bi?.symbol || '').toLowerCase();
+          const b1Max = parseInt(bi?.leverageBrackets?.[0]?.maxLeverage || '0', 10);
+          if (bSym && Number.isFinite(b1Max) && b1Max > 0) {
+            maxLeverageMap.set(bSym, b1Max);
+          }
+        }
+      } catch {}
+    }
     const symbols = data?.result?.symbols || data?.result || [];
     if (Array.isArray(symbols) && symbols.length > 0) {
       const map = new Map<string, XtSymbolMeta>();
@@ -907,6 +926,7 @@ async function getXtSymbolsOpenApiMap(): Promise<Map<string, XtSymbolMeta>> {
           multiplierUp,
           multiplierDown,
           marketTakeBound,
+          maxLeverage: maxLeverageMap.get(sym),
         });
 
         if (!isApiSupported) {
@@ -1008,221 +1028,383 @@ function parsePositiveNum(...vals: any[]): number {
   return 0;
 }
 
-// XT Open Positions
+const closingPositionKeys = new Set<string>();
+const timeStopCloseCooldown = new Map<string, number>();
+
+interface ResolvedXtPosition extends Record<string, any> {
+  hasReliableOpenTime: boolean;
+  isTimeStopExpired: boolean;
+  isMlStrategy: boolean;
+}
+
+async function resolveXtPositionsWithTimeStop(options: {
+  symbol?: string;
+  apiKey?: string;
+  secretKey?: string;
+  listItemsInput?: any[];
+  detailItemsInput?: any[];
+  profitItemsInput?: any[];
+  historyItemsInput?: any[];
+  activeDbTradesInput?: any[];
+}): Promise<ResolvedXtPosition[]> {
+  const symbol = options.symbol;
+  const apiKey = options.apiKey || DEFAULT_XT_API_KEY;
+  const secretKey = options.secretKey || DEFAULT_XT_SECRET_KEY;
+  const params = symbol ? { symbol } : {};
+
+  const needList = !options.listItemsInput;
+  const needDetail = !options.detailItemsInput;
+  const needProfit = !options.profitItemsInput;
+  const needHistory = !options.historyItemsInput;
+  const needDb = !options.activeDbTradesInput;
+
+  const [listRes, posDetailRes, profitListRes, historyRes, fetchedDbTrades] = await Promise.all([
+    needList
+      ? requestXtApi('GET', '/future/user/v1/position/list', 'application/x-www-form-urlencoded', params, apiKey, secretKey).catch(() => ({ result: [] }))
+      : Promise.resolve({ result: options.listItemsInput }),
+    needDetail
+      ? requestXtApi('GET', '/future/user/v1/position', 'application/x-www-form-urlencoded', params, apiKey, secretKey).catch(() => ({ result: [] }))
+      : Promise.resolve({ result: options.detailItemsInput }),
+    needProfit
+      ? requestXtApi('GET', '/future/trade/v1/entrust/profit-list', 'application/x-www-form-urlencoded', { limit: '200', ...(symbol ? { symbol } : {}) }, apiKey, secretKey).catch(() => ({ result: { items: [] } }))
+      : Promise.resolve({ result: { items: options.profitItemsInput } }),
+    needHistory
+      ? requestXtApi('GET', '/future/trade/v1/order/list-history', 'application/x-www-form-urlencoded', { limit: '150', ...(symbol ? { symbol } : {}) }, apiKey, secretKey).catch(() => ({ result: { items: [] } }))
+      : Promise.resolve({ result: { items: options.historyItemsInput } }),
+    needDb
+      ? getActiveLiveTradesFromDb().catch(() => [])
+      : Promise.resolve(options.activeDbTradesInput || []),
+  ]);
+
+  const rawListItems = Array.isArray(listRes?.result) ? listRes.result : [];
+  const detailItems = Array.isArray(posDetailRes?.result) ? posDetailRes.result : [];
+  const profitItems = Array.isArray(profitListRes?.result?.items) ? profitListRes.result.items : [];
+  const historyItems = Array.isArray(historyRes?.result?.items) ? historyRes.result.items : [];
+  const activeDbTrades = Array.isArray(fetchedDbTrades) ? fetchedDbTrades : [];
+
+  const listItems = rawListItems.filter((item: any) => {
+    const size = parsePositiveNum(item.positionSize, item.holdAmount, item.availableCloseSize, item.amount);
+    return size > 0;
+  });
+  if (listItems.length === 0) return [];
+
+  const scannerCfg = typeof serverScannerState !== 'undefined' ? serverScannerState.config : undefined;
+  const execLogs: any[] = (typeof serverScannerState !== 'undefined' && Array.isArray(serverScannerState.executionLogs))
+    ? serverScannerState.executionLogs
+    : [];
+
+  // Per-symbol order history fallback ONLY for open positions missing DB/execLog/global-150 entry timestamp
+  const perSymbolHistoryCache = new Map<string, any[]>();
+  await Promise.all(
+    listItems.map(async (item: any) => {
+      const xtSym = toXtSymbol(item.symbol || '');
+      const cleanSym = xtSym.toLowerCase().replace(/[-_]/g, '');
+      const posSide: 'LONG' | 'SHORT' = String(item.positionSide || 'LONG').toUpperCase() === 'SHORT' ? 'SHORT' : 'LONG';
+      const expectedEntryOrderSide = posSide === 'SHORT' ? 'SELL' : 'BUY';
+
+      const hasDbTs = activeDbTrades.some(
+        (d: any) =>
+          (d.symbol || '').toLowerCase().replace(/[-_]/g, '') === cleanSym &&
+          (!d.pos_side || String(d.pos_side).toUpperCase() === posSide) &&
+          d.created_at &&
+          Number.isFinite(new Date(d.created_at).getTime())
+      );
+      const hasExecTs = execLogs.some(
+        (ex: any) =>
+          ex.status !== 'FAILED' &&
+          (ex.symbol || '').toLowerCase().replace(/[-_]/g, '') === cleanSym &&
+          (!ex.posSide || String(ex.posSide).toUpperCase() === posSide) &&
+          (ex.timestamp || ex.time) &&
+          Number.isFinite(new Date(ex.timestamp || ex.time).getTime())
+      );
+      const hasGlobalEntry = historyItems.some(
+        (h: any) =>
+          (h.symbol || '').toLowerCase().replace(/[-_]/g, '') === cleanSym &&
+          String(h.positionSide || '').toUpperCase() === posSide &&
+          String(h.orderSide || '').toUpperCase() === expectedEntryOrderSide &&
+          String(h.state || '').toUpperCase() === 'FILLED'
+      );
+
+      if (!hasDbTs && !hasExecTs && !hasGlobalEntry && !perSymbolHistoryCache.has(xtSym)) {
+        perSymbolHistoryCache.set(xtSym, []);
+        try {
+          const symHistRes = await requestXtApi(
+            'GET',
+            '/future/trade/v1/order/list-history',
+            'application/x-www-form-urlencoded',
+            { symbol: xtSym, limit: '30' },
+            apiKey,
+            secretKey
+          ).catch(() => null);
+          if (Array.isArray(symHistRes?.result?.items)) {
+            perSymbolHistoryCache.set(xtSym, symHistRes.result.items);
+          }
+        } catch {}
+      }
+    })
+  );
+
+  const activeMl = getActiveMlModel();
+  const mlTargetRR = activeMl.targetRR && activeMl.targetRR > 0
+    ? activeMl.targetRR
+    : (activeMl.slAtrMult > 0 && activeMl.tpAtrMult > 0 ? activeMl.tpAtrMult / activeMl.slAtrMult : 1.5);
+
+  return listItems.map((item: any) => {
+    const xtSym = toXtSymbol(item.symbol || '');
+    const cleanSym = xtSym.toLowerCase().replace(/[-_]/g, '');
+    const posSide: 'LONG' | 'SHORT' = String(item.positionSide || 'LONG').toUpperCase() === 'SHORT' ? 'SHORT' : 'LONG';
+
+    const matchDetail = detailItems.find(
+      (d: any) => d.symbol === item.symbol && String(d.positionSide || '').toUpperCase() === posSide
+    );
+
+    const activeProfits = profitItems.filter(
+      (p: any) => p.symbol === item.symbol && String(p.positionSide || '').toUpperCase() === posSide &&
+        p.state !== 'PLATFORM_REVOCATION' && p.state !== 'TRIGGERED' && p.state !== 'CANCELED' && p.state !== 'REVOKED'
+    );
+    const matchProfit = activeProfits[0] || profitItems.find(
+      (p: any) => p.symbol === item.symbol && String(p.positionSide || '').toUpperCase() === posSide
+    );
+
+    const expectedEntryOrderSide = posSide === 'SHORT' ? 'SELL' : 'BUY';
+    const combinedOrders = [...historyItems, ...(perSymbolHistoryCache.get(xtSym) || [])];
+
+    const matchEntryOrder = combinedOrders.find(
+      (h: any) =>
+        (h.symbol === item.symbol || (h.symbol || '').toLowerCase().replace(/[-_]/g, '') === cleanSym) &&
+        String(h.positionSide || '').toUpperCase() === posSide &&
+        String(h.orderSide || '').toUpperCase() === expectedEntryOrderSide &&
+        String(h.state || '').toUpperCase() === 'FILLED'
+    );
+    const matchOrder = (matchEntryOrder && (matchEntryOrder.triggerProfitPrice || matchEntryOrder.triggerStopPrice))
+      ? matchEntryOrder
+      : combinedOrders.find(
+          (h: any) =>
+            (h.symbol === item.symbol || (h.symbol || '').toLowerCase().replace(/[-_]/g, '') === cleanSym) &&
+            String(h.positionSide || '').toUpperCase() === posSide &&
+            (h.triggerProfitPrice || h.triggerStopPrice)
+        );
+
+    const matchExec = execLogs.find(
+      (ex: any) =>
+        ex.status !== 'FAILED' &&
+        ((ex.symbol || '').toLowerCase().replace(/[-_]/g, '') === cleanSym) &&
+        (!ex.posSide || String(ex.posSide).toUpperCase() === posSide)
+    ) || null;
+
+    const contractQty = parsePositiveNum(item.positionSize, item.holdAmount, item.availableCloseSize, item.amount);
+    const contractSize = parseFloat(item.contractSize || '1');
+    const coinQty = item.coinQty !== undefined
+      ? parseFloat(item.coinQty)
+      : parseFloat((contractQty * contractSize).toFixed(8));
+    const entryPrice = parseFloat(item.entryPrice || item.openPrice || matchEntryOrder?.avgPrice || '0');
+    const markPrice = parseFloat(matchDetail?.calMarkPrice || item.markPrice || '0');
+    const margin = parseFloat(item.isolatedMargin || matchDetail?.isolatedMargin || item.margin || '0');
+    const leverage = parseInt(item.leverage || matchDetail?.leverage || '10', 10);
+
+    let floatingPL = 0;
+    if (item.floatingProfit !== undefined && item.floatingProfit !== null && item.floatingProfit !== '') {
+      floatingPL = parseFloat(item.floatingProfit);
+    } else if (matchDetail?.floatingPL !== undefined && matchDetail?.floatingPL !== null) {
+      floatingPL = parseFloat(matchDetail.floatingPL);
+    } else if (item.unrealizedPnl !== undefined && item.unrealizedPnl !== null) {
+      floatingPL = parseFloat(item.unrealizedPnl);
+    } else if (coinQty > 0 && entryPrice > 0 && markPrice > 0) {
+      const isLong = posSide === 'LONG';
+      floatingPL = (markPrice - entryPrice) * (isLong ? 1 : -1) * coinQty;
+    }
+
+    let roiPercent = 0;
+    if (margin > 0) {
+      roiPercent = (floatingPL / margin) * 100;
+    } else if (entryPrice > 0 && markPrice > 0) {
+      const isLong = posSide === 'LONG';
+      roiPercent = ((markPrice - entryPrice) / entryPrice) * (isLong ? 1 : -1) * leverage * 100;
+    }
+
+    const matchDbTrade = activeDbTrades.find(
+      (d: any) =>
+        (d.symbol || '').toLowerCase().replace(/[-_]/g, '') === cleanSym &&
+        (!d.pos_side || String(d.pos_side).toUpperCase() === posSide)
+    ) || activeDbTrades.find(
+      (d: any) => (d.symbol || '').toLowerCase().replace(/[-_]/g, '') === cleanSym
+    ) || null;
+
+    let dbMlMeta: any = null;
+    if (matchDbTrade?.payload_json) {
+      try {
+        const parsedPayload = typeof matchDbTrade.payload_json === 'string'
+          ? JSON.parse(matchDbTrade.payload_json)
+          : matchDbTrade.payload_json;
+        if (parsedPayload && typeof parsedPayload._mlMeta === 'object' && parsedPayload._mlMeta) {
+          dbMlMeta = parsedPayload._mlMeta;
+        }
+      } catch {}
+    }
+    const tradeMlMeta = dbMlMeta || matchExec?.mlSnapshot || null;
+
+    const triggerProfitPrice = matchProfit?.triggerProfitPrice
+      ? parseFloat(matchProfit.triggerProfitPrice)
+      : (item.triggerProfitPrice
+          ? parseFloat(item.triggerProfitPrice)
+          : (matchOrder?.triggerProfitPrice
+              ? parseFloat(matchOrder.triggerProfitPrice)
+              : (matchDbTrade?.take_profit
+                  ? parseFloat(matchDbTrade.take_profit)
+                  : (matchExec?.takeProfit ? parseFloat(matchExec.takeProfit) : undefined))));
+
+    const triggerStopPrice = matchProfit?.triggerStopPrice
+      ? parseFloat(matchProfit.triggerStopPrice)
+      : (item.triggerStopPrice
+          ? parseFloat(item.triggerStopPrice)
+          : (matchOrder?.triggerStopPrice
+              ? parseFloat(matchOrder.triggerStopPrice)
+              : (matchDbTrade?.stop_loss
+                  ? parseFloat(matchDbTrade.stop_loss)
+                  : (matchExec?.stopLoss ? parseFloat(matchExec.stopLoss) : undefined))));
+
+    const profitId = matchProfit?.profitId || item.profitId || undefined;
+    const notionalUsdt = parseFloat((coinQty * markPrice).toFixed(2));
+    const posTimeframe = matchDbTrade?.timeframe || matchExec?.timeframe || scannerCfg?.timeframe || '5m';
+
+    // True opening timestamp priority: DB -> ExecLog -> Filled Entry Order createdTime -> pos.openTime/ctime
+    // Never use funding-refreshed item.updatedTime for Time-Stop!
+    const dbTsMs = matchDbTrade?.created_at ? new Date(matchDbTrade.created_at).getTime() : 0;
+    const execTsRaw = matchExec?.timestamp || matchExec?.time;
+    const execTsMs = execTsRaw ? new Date(execTsRaw).getTime() : 0;
+    const entryOrderTs = Number(matchEntryOrder?.createdTime || matchOrder?.createdTime || 0);
+    const posOpenTs = Number(item.openTime || item.ctime || 0);
+
+    const reliableOpenMs =
+      (Number.isFinite(dbTsMs) && dbTsMs > 0) ? dbTsMs :
+      (Number.isFinite(execTsMs) && execTsMs > 0) ? execTsMs :
+      (Number.isFinite(entryOrderTs) && entryOrderTs > 0) ? entryOrderTs :
+      (Number.isFinite(posOpenTs) && posOpenTs > 0 ? posOpenTs : 0);
+
+    const hasReliableOpenTime = reliableOpenMs > 0;
+    const openTimeMs = hasReliableOpenTime
+      ? reliableOpenMs
+      : (Number(item.updatedTime || 0) || Date.now());
+
+    const posMlTargetRR =
+      Number(tradeMlMeta?.targetRR) > 0
+        ? Number(tradeMlMeta.targetRR)
+        : (Number(matchDbTrade?.risk_reward) > 0 ? Number(matchDbTrade.risk_reward) : mlTargetRR);
+    const posMlBeTriggerR =
+      tradeMlMeta && typeof tradeMlMeta.beTriggerR === 'number'
+        ? tradeMlMeta.beTriggerR
+        : (activeMl.beTriggerR && activeMl.beTriggerR > 0 ? activeMl.beTriggerR : 0);
+    const posMlBeLockR =
+      tradeMlMeta && typeof tradeMlMeta.beLockR === 'number'
+        ? tradeMlMeta.beLockR
+        : (activeMl.beLockR ?? 0);
+    const posMlTimeStop =
+      Number(tradeMlMeta?.timeStopCandles) > 0
+        ? Number(tradeMlMeta.timeStopCandles)
+        : (activeMl.timeStopCandles || 144);
+    const posMlMinSlPct =
+      Number(tradeMlMeta?.minSlPct) > 0
+        ? Number(tradeMlMeta.minSlPct)
+        : (activeMl.minSlPct ?? 3.0);
+
+    const slDistVal = entryPrice > 0 && triggerStopPrice ? Math.abs(triggerStopPrice - entryPrice) : 0;
+    const tpDistVal = entryPrice > 0 && triggerProfitPrice ? Math.abs(triggerProfitPrice - entryPrice) : 0;
+    const posRR = slDistVal > 0 && tpDistVal > 0 ? tpDistVal / slDistVal : 0;
+    const posSlPct = entryPrice > 0 && slDistVal > 0 ? (slDistVal / entryPrice) * 100 : 0;
+    const looksLikeStrategy4 =
+      posRR > 0 &&
+      Math.abs(posRR - posMlTargetRR) <= 0.12 &&
+      posSlPct >= Math.max(2.0, posMlMinSlPct - 0.6);
+
+    const resolvedStrategyName =
+      matchDbTrade?.strategy_name ||
+      matchExec?.strategyName ||
+      (scannerCfg?.strategyId === 'strategy_4_ml_zigzag' || looksLikeStrategy4
+        ? 'strategy_4_ml_zigzag'
+        : (scannerCfg?.strategyId || 'strategy_2_next_pivot'));
+
+    const isPosMlStrategy = resolvedStrategyName === 'strategy_4_ml_zigzag';
+    const tfMs = getTimeframeMs(posTimeframe);
+    const candlesElapsed = hasReliableOpenTime ? Math.max(0, Math.floor((Date.now() - openTimeMs) / tfMs)) : 0;
+    const maxTimeStopCandles = isPosMlStrategy
+      ? posMlTimeStop
+      : (Number(scannerCfg?.timeStopCandles) || 80);
+    const candlesRemaining = Math.max(0, maxTimeStopCandles - candlesElapsed);
+    const timeStopEnabled = isPosMlStrategy ? true : (scannerCfg?.timeStopEnabled !== false);
+    const isTimeStopExpired = timeStopEnabled && hasReliableOpenTime && candlesElapsed >= maxTimeStopCandles;
+
+    return {
+      ...item,
+      symbol: item.symbol,
+      timeframe: posTimeframe,
+      strategyName: resolvedStrategyName,
+      positionSide: posSide,
+      side: posSide,
+      contractQty,
+      contractSize,
+      coinQty,
+      amount: contractQty,
+      notionalUsdt,
+      entryPrice,
+      markPrice,
+      margin,
+      leverage,
+      floatingPL,
+      floatingProfit: floatingPL,
+      unrealizedPnl: floatingPL,
+      pnlPercent: parseFloat(roiPercent.toFixed(2)),
+      roi: parseFloat(roiPercent.toFixed(2)),
+      triggerProfitPrice,
+      triggerStopPrice,
+      profitId,
+      openTimeMs,
+      hasReliableOpenTime,
+      candlesElapsed,
+      maxTimeStopCandles,
+      candlesRemaining,
+      timeStopEnabled,
+      isTimeStopExpired,
+      isMlStrategy: isPosMlStrategy,
+      mlModelId: tradeMlMeta?.modelId || (isPosMlStrategy ? activeMl.id : null),
+      mlTargetRR: posMlTargetRR,
+      mlBeTriggerR: posMlBeTriggerR,
+      mlBeLockR: posMlBeLockR,
+      _dbTradeId: matchDbTrade?.id || null,
+      _entryOrderId: matchEntryOrder?.orderId ? String(matchEntryOrder.orderId) : null,
+      _posRR: posRR,
+    };
+  });
+}
+
 // XT Open Positions (Merged with exact floatingPL, active TP/SL from profit-list, and coin quantities)
 app.get('/api/xt/positions', async (req, res) => {
   try {
     const symbol = req.query.symbol as string;
-    const apiKey = (req.headers['x-api-key'] as string) || DEFAULT_XT_API_KEY;
+    const customApiKey = req.headers['x-api-key'] as string | undefined;
+    const apiKey = customApiKey || DEFAULT_XT_API_KEY;
     const secretKey = (req.headers['x-secret-key'] as string) || DEFAULT_XT_SECRET_KEY;
-    const params = symbol ? { symbol } : {};
 
-    // Parallel fetch: position list, position detail (for live floatingPL), profit-list, real XT order list-history, and active DB trades
-    const [listRes, posDetailRes, profitListRes, historyRes, activeDbTrades] = await Promise.all([
-      requestXtApi('GET', '/future/user/v1/position/list', 'application/x-www-form-urlencoded', params, apiKey, secretKey).catch(() => ({ result: [] })),
-      requestXtApi('GET', '/future/user/v1/position', 'application/x-www-form-urlencoded', params, apiKey, secretKey).catch(() => ({ result: [] })),
-      requestXtApi('GET', '/future/trade/v1/entrust/profit-list', 'application/x-www-form-urlencoded', { limit: '200', ...(symbol ? { symbol } : {}) }, apiKey, secretKey).catch(() => ({ result: { items: [] } })),
-      requestXtApi('GET', '/future/trade/v1/order/list-history', 'application/x-www-form-urlencoded', { limit: '150', ...(symbol ? { symbol } : {}) }, apiKey, secretKey).catch(() => ({ result: { items: [] } })),
-      getActiveLiveTradesFromDb().catch(() => []),
-    ]);
-
-    const rawListItems = Array.isArray(listRes?.result) ? listRes.result : [];
-    const detailItems = Array.isArray(posDetailRes?.result) ? posDetailRes.result : [];
-    const profitItems = Array.isArray(profitListRes?.result?.items) ? profitListRes.result.items : [];
-    const historyItems = Array.isArray(historyRes?.result?.items) ? historyRes.result.items : [];
-
-    // Filter out 0-size closed positions
-    const listItems = rawListItems.filter((item: any) => {
-      const size = parsePositiveNum(item.positionSize, item.holdAmount, item.availableCloseSize, item.amount);
-      return size > 0;
+    const mergedResult = await resolveXtPositionsWithTimeStop({
+      symbol,
+      apiKey,
+      secretKey,
     });
 
-    // Merge exact exchange calculations
-    const mergedResult = listItems.map((item: any) => {
-      const matchDetail = detailItems.find(
-        (d: any) => d.symbol === item.symbol && d.positionSide === item.positionSide
-      );
-
-      // 1. Match active TP / SL entrust from profit-list (filter out revoked/triggered)
-      const activeProfits = profitItems.filter(
-        (p: any) => p.symbol === item.symbol && p.positionSide === item.positionSide &&
-          p.state !== 'PLATFORM_REVOCATION' && p.state !== 'TRIGGERED' && p.state !== 'CANCELED' && p.state !== 'REVOKED'
-      );
-      const matchProfit = activeProfits[0] || profitItems.find(
-        (p: any) => p.symbol === item.symbol && p.positionSide === item.positionSide
-      );
-
-      const expectedEntryOrderSide = item.positionSide === 'SHORT' ? 'SELL' : 'BUY';
-
-      // 2. Match latest FILLED entry order for this symbol/side from XT /order/list-history (true open timestamp + TP/SL fallback)
-      const matchEntryOrder = historyItems.find(
-        (h: any) =>
-          h.symbol === item.symbol &&
-          h.positionSide === item.positionSide &&
-          String(h.orderSide || '').toUpperCase() === expectedEntryOrderSide &&
-          String(h.state || '').toUpperCase() === 'FILLED'
-      );
-      const matchOrder = (matchEntryOrder && (matchEntryOrder.triggerProfitPrice || matchEntryOrder.triggerStopPrice))
-        ? matchEntryOrder
-        : historyItems.find(
-            (h: any) => h.symbol === item.symbol && h.positionSide === item.positionSide &&
-              (h.triggerProfitPrice || h.triggerStopPrice)
-          );
-
-      // 3. Match server scanner execution records (exclude FAILED entries)
-      let matchExec: any = null;
-      try {
-        const stateObj = (global as any).serverScannerState || serverScannerState;
-        if (stateObj && Array.isArray(stateObj.executionLogs)) {
-          matchExec = stateObj.executionLogs.find(
-            (ex: any) =>
-              ex.status !== 'FAILED' &&
-              (ex.symbol === item.symbol || toXtSymbol(ex.symbol) === item.symbol) &&
-              ex.posSide === item.positionSide
-          );
-        }
-      } catch {}
-
-      const contractQty = parsePositiveNum(item.positionSize, item.holdAmount, item.availableCloseSize, item.amount);
-      const contractSize = parseFloat(item.contractSize || '1');
-      const coinQty = item.coinQty !== undefined
-        ? parseFloat(item.coinQty)
-        : parseFloat((contractQty * contractSize).toFixed(8));
-      const entryPrice = parseFloat(item.entryPrice || item.openPrice || '0');
-      const markPrice = parseFloat(matchDetail?.calMarkPrice || item.markPrice || '0');
-      const margin = parseFloat(item.isolatedMargin || matchDetail?.isolatedMargin || item.margin || '0');
-      const leverage = parseInt(item.leverage || matchDetail?.leverage || '10', 10);
-
-      // Exact floating PnL directly from XT exchange engine
-      let floatingPL = 0;
-      if (item.floatingProfit !== undefined && item.floatingProfit !== null && item.floatingProfit !== '') {
-        floatingPL = parseFloat(item.floatingProfit);
-      } else if (matchDetail?.floatingPL !== undefined && matchDetail?.floatingPL !== null) {
-        floatingPL = parseFloat(matchDetail.floatingPL);
-      } else if (item.unrealizedPnl !== undefined && item.unrealizedPnl !== null) {
-        floatingPL = parseFloat(item.unrealizedPnl);
-      } else if (coinQty > 0 && entryPrice > 0 && markPrice > 0) {
-        const isLong = item.positionSide === 'LONG';
-        floatingPL = (markPrice - entryPrice) * (isLong ? 1 : -1) * coinQty;
+    // If default account has any Time-Stop expired position and UI is polling, trigger non-blocking Guardian immediately
+    const scannerCfg = typeof serverScannerState !== 'undefined' ? serverScannerState.config : undefined;
+    if (!customApiKey && scannerCfg?.exchange !== 'binance') {
+      const nowMs = Date.now();
+      const hasActionableExpired = mergedResult.some((p) => {
+        if (!p.isTimeStopExpired) return false;
+        const posKey = `${toXtSymbol(p.symbol)}:${p.positionSide}`;
+        if (closingPositionKeys.has(posKey)) return false;
+        const cooldownUntil = timeStopCloseCooldown.get(posKey) || 0;
+        return nowMs >= cooldownUntil;
+      });
+      if (hasActionableExpired) {
+        void runXtTimeStopGuardian('positions_poll');
       }
-
-      // Exact ROI percentage based on position margin
-      let roiPercent = 0;
-      if (margin > 0) {
-        roiPercent = (floatingPL / margin) * 100;
-      } else if (entryPrice > 0 && markPrice > 0) {
-        const isLong = item.positionSide === 'LONG';
-        roiPercent = ((markPrice - entryPrice) / entryPrice) * (isLong ? 1 : -1) * leverage * 100;
-      }
-
-      const cleanSym = (item.symbol || '').toLowerCase().replace(/[-_]/g, '');
-      const matchDbTrade = Array.isArray(activeDbTrades)
-        ? (activeDbTrades.find(
-            (d: any) =>
-              (d.symbol || '').toLowerCase().replace(/[-_]/g, '') === cleanSym &&
-              (!d.pos_side || String(d.pos_side).toUpperCase() === item.positionSide)
-          ) ||
-          activeDbTrades.find(
-            (d: any) => (d.symbol || '').toLowerCase().replace(/[-_]/g, '') === cleanSym
-          ))
-        : null;
-
-      // 5-layer resolution for TP and SL to guarantee they are always shown
-      const triggerProfitPrice = matchProfit?.triggerProfitPrice
-        ? parseFloat(matchProfit.triggerProfitPrice)
-        : (item.triggerProfitPrice
-            ? parseFloat(item.triggerProfitPrice)
-            : (matchOrder?.triggerProfitPrice
-                ? parseFloat(matchOrder.triggerProfitPrice)
-                : (matchDbTrade?.take_profit
-                    ? parseFloat(matchDbTrade.take_profit)
-                    : (matchExec?.takeProfit ? parseFloat(matchExec.takeProfit) : undefined))));
-
-      const triggerStopPrice = matchProfit?.triggerStopPrice
-        ? parseFloat(matchProfit.triggerStopPrice)
-        : (item.triggerStopPrice
-            ? parseFloat(item.triggerStopPrice)
-            : (matchOrder?.triggerStopPrice
-                ? parseFloat(matchOrder.triggerStopPrice)
-                : (matchDbTrade?.stop_loss
-                    ? parseFloat(matchDbTrade.stop_loss)
-                    : (matchExec?.stopLoss ? parseFloat(matchExec.stopLoss) : undefined))));
-
-      const profitId = matchProfit?.profitId || item.profitId || undefined;
-      const notionalUsdt = parseFloat((coinQty * markPrice).toFixed(2));
-      const posTimeframe = matchDbTrade?.timeframe || matchExec?.timeframe || serverScannerState.config?.timeframe || '5m';
-
-      // Resolve true opening timestamp: DB -> ExecutionLog -> XT filled entry order createdTime -> item timestamps
-      const execTsRaw = matchExec?.timestamp || matchExec?.time;
-      const entryOrderTs = Number(matchEntryOrder?.createdTime || matchOrder?.createdTime || 0);
-      const rawItemTs = Number(item.openTime || item.ctime || item.updatedTime || 0);
-      const openTimeMs = matchDbTrade?.created_at
-        ? new Date(matchDbTrade.created_at).getTime()
-        : (execTsRaw && Number.isFinite(new Date(execTsRaw).getTime())
-            ? new Date(execTsRaw).getTime()
-            : (entryOrderTs > 0 ? entryOrderTs : (rawItemTs > 0 ? rawItemTs : Date.now())));
-
-      // Resolve owning strategy (DB -> ExecutionLog -> active ML signature check -> current scanner strategy)
-      const activeMl = getActiveMlModel();
-      const mlTargetRR = activeMl.targetRR && activeMl.targetRR > 0
-        ? activeMl.targetRR
-        : (activeMl.slAtrMult > 0 && activeMl.tpAtrMult > 0 ? activeMl.tpAtrMult / activeMl.slAtrMult : 1.5);
-      const slDistVal = entryPrice > 0 && triggerStopPrice ? Math.abs(triggerStopPrice - entryPrice) : 0;
-      const tpDistVal = entryPrice > 0 && triggerProfitPrice ? Math.abs(triggerProfitPrice - entryPrice) : 0;
-      const posRR = slDistVal > 0 && tpDistVal > 0 ? tpDistVal / slDistVal : 0;
-      const posSlPct = entryPrice > 0 && slDistVal > 0 ? (slDistVal / entryPrice) * 100 : 0;
-      const looksLikeStrategy4 =
-        posRR > 0 &&
-        Math.abs(posRR - mlTargetRR) <= 0.12 &&
-        posSlPct >= Math.max(2.0, (activeMl.minSlPct ?? 3.0) - 0.6);
-
-      const resolvedStrategyName =
-        matchDbTrade?.strategy_name ||
-        matchExec?.strategyName ||
-        (serverScannerState.config?.strategyId === 'strategy_4_ml_zigzag' || looksLikeStrategy4
-          ? 'strategy_4_ml_zigzag'
-          : (serverScannerState.config?.strategyId || 'strategy_2_next_pivot'));
-
-      const isPosMlStrategy = resolvedStrategyName === 'strategy_4_ml_zigzag';
-      const tfMs = getTimeframeMs(posTimeframe);
-      const candlesElapsed = Math.max(0, Math.floor((Date.now() - openTimeMs) / tfMs));
-      const maxTimeStopCandles = isPosMlStrategy
-        ? (activeMl.timeStopCandles || 144)
-        : ((serverScannerState.config?.timeStopCandles) || 80);
-      const candlesRemaining = Math.max(0, maxTimeStopCandles - candlesElapsed);
-      const timeStopEnabled = isPosMlStrategy ? true : serverScannerState.config?.timeStopEnabled !== false;
-
-      return {
-        ...item,
-        symbol: item.symbol,
-        timeframe: posTimeframe,
-        strategyName: resolvedStrategyName,
-        positionSide: item.positionSide,
-        side: item.positionSide,
-        contractQty,
-        contractSize,
-        coinQty,
-        amount: contractQty,
-        notionalUsdt,
-        entryPrice,
-        markPrice,
-        margin,
-        leverage,
-        floatingPL,
-        floatingProfit: floatingPL,
-        unrealizedPnl: floatingPL,
-        pnlPercent: parseFloat(roiPercent.toFixed(2)),
-        roi: parseFloat(roiPercent.toFixed(2)),
-        triggerProfitPrice,
-        triggerStopPrice,
-        profitId,
-        openTimeMs,
-        candlesElapsed,
-        maxTimeStopCandles,
-        candlesRemaining,
-        timeStopEnabled,
-      };
-    });
+    }
 
     res.json({
       returnCode: 0,
@@ -1243,96 +1425,116 @@ async function closePositionOnExchange(
   profitId?: string,
   apiKey: string = DEFAULT_XT_API_KEY,
   secretKey: string = DEFAULT_XT_SECRET_KEY
-): Promise<{ success: boolean; result?: any; message?: string; error?: string }> {
+): Promise<{ success: boolean; inProgress?: boolean; result?: any; message?: string; error?: string }> {
   const xtSymbol = toXtSymbol(symbol);
   const exitSide = positionSide === 'LONG' ? 'SELL' : 'BUY';
+  const lockKey = `${xtSymbol}:${positionSide}`;
 
-  const markClosedInDb = async () => {
-    try {
-      const cleanXt = xtSymbol.toLowerCase().replace(/[-_]/g, '');
-      const activeDb = await getActiveLiveTradesFromDb();
-      const matchingIds = activeDb
-        .filter((d: any) => (d.symbol || '').toLowerCase().replace(/[-_]/g, '') === cleanXt && (!d.pos_side || String(d.pos_side).toUpperCase() === positionSide))
-        .map((d: any) => d.id);
-      if (matchingIds.length > 0) await markLiveTradesClosedInDb(matchingIds);
-    } catch {}
-  };
-
-  // 1. Cancel active stop-limit / take-profit entrusts and open orders for this symbol (JSON per XT Futures API v1)
-  if (profitId) {
-    try {
-      await requestXtApi('POST', '/future/trade/v1/entrust/cancel-profit-stop', 'application/json', { profitId }, apiKey, secretKey);
-    } catch {}
-  }
-  try {
-    await requestXtApi('POST', '/future/trade/v1/entrust/cancel-all-profit-stop', 'application/json', { symbol: xtSymbol }, apiKey, secretKey);
-  } catch {}
-  try {
-    await requestXtApi('POST', '/future/trade/v1/order/cancel-all', 'application/json', { symbol: xtSymbol }, apiKey, secretKey);
-  } catch {}
-
-  // Brief settle delay so XT releases frozen close quantity after entrust cancellation
-  await sleep(250);
-
-  // 2. Fetch fresh real position from XT to get exact availableCloseSize / positionSize
-  const fetchFreshCloseQty = async (): Promise<{ qty: number; exists: boolean }> => {
-    try {
-      const posRes = await requestXtApi('GET', '/future/user/v1/position/list', 'application/x-www-form-urlencoded', { symbol: xtSymbol }, apiKey, secretKey);
-      const list = Array.isArray(posRes?.result) ? posRes.result : [];
-      const match = list.find((p: any) => p.symbol === xtSymbol && (p.positionSide === positionSide || !p.positionSide));
-      if (match) {
-        const size = Math.floor(parsePositiveNum(match.availableCloseSize, match.positionSize, match.holdAmount, match.amount));
-        return { qty: size, exists: size > 0 };
-      }
-      if (posRes?.returnCode === 0) return { qty: 0, exists: false };
-    } catch {}
-    return { qty: contractQty && contractQty > 0 ? Math.floor(contractQty) : 0, exists: true };
-  };
-
-  let fresh = await fetchFreshCloseQty();
-  if (!fresh.exists) {
-    await markClosedInDb();
-    return { success: true, message: 'پوزیشن از قبل در صرافی بسته شده است' };
-  }
-
-  let qtyToClose = fresh.qty > 0 ? fresh.qty : (contractQty && contractQty > 0 ? Math.floor(contractQty) : 0);
-
-  // 3. Send market close order (with 1 automatic retry using fresh availableCloseSize; never call global close-all!)
-  let orderRes: any = null;
-  for (let attempt = 1; attempt <= 2; attempt++) {
-    if (qtyToClose <= 0) break;
-    const closePayload: any = {
-      symbol: xtSymbol,
-      orderSide: exitSide,
-      orderType: 'MARKET',
-      positionSide,
-      origQty: qtyToClose,
+  if (closingPositionKeys.has(lockKey)) {
+    return {
+      success: false,
+      inProgress: true,
+      message: 'درخواست بستن این پوزیشن هم‌اکنون در حال اجراست',
     };
-    orderRes = await requestXtApi('POST', '/future/trade/v1/order/create', 'application/json', closePayload, apiKey, secretKey);
-    if (orderRes?.returnCode === 0) {
-      await markClosedInDb();
-      addServerScannerLog('info', `✅ پوزیشن ${xtSymbol.toUpperCase()} (${positionSide}) با موفقیت با قیمت مارکت در صرافی بسته شد (حجم: ${qtyToClose} قرارداد).`, xtSymbol);
-      return { success: true, result: orderRes.result, message: 'پوزیشن با موفقیت بسته شد' };
+  }
+  closingPositionKeys.add(lockKey);
+
+  try {
+    const markClosedInDb = async () => {
+      try {
+        const cleanXt = xtSymbol.toLowerCase().replace(/[-_]/g, '');
+        const activeDb = await getActiveLiveTradesFromDb();
+        const matchingIds = activeDb
+          .filter((d: any) => (d.symbol || '').toLowerCase().replace(/[-_]/g, '') === cleanXt && (!d.pos_side || String(d.pos_side).toUpperCase() === positionSide))
+          .map((d: any) => d.id);
+        if (matchingIds.length > 0) await markLiveTradesClosedInDb(matchingIds);
+      } catch {}
+    };
+
+    // 1. Cancel active stop-limit / take-profit entrusts and open orders for this symbol (JSON per XT Futures API v1)
+    if (profitId) {
+      try {
+        await requestXtApi('POST', '/future/trade/v1/entrust/cancel-profit-stop', 'application/json', { profitId }, apiKey, secretKey);
+      } catch {}
     }
-    if (orderRes?.error?.code === 'insufficient_leveling_quantity') {
+    try {
+      await requestXtApi('POST', '/future/trade/v1/entrust/cancel-all-profit-stop', 'application/json', { symbol: xtSymbol }, apiKey, secretKey);
+    } catch {}
+    try {
+      await requestXtApi('POST', '/future/trade/v1/order/cancel-all', 'application/json', { symbol: xtSymbol }, apiKey, secretKey);
+    } catch {}
+
+    // Brief settle delay so XT releases frozen close quantity after entrust cancellation
+    await sleep(350);
+
+    // 2. Fetch fresh real position from XT to get exact availableCloseSize / positionSize (preserve fractional precision)
+    const fetchFreshCloseQty = async (): Promise<{ qty: number; exists: boolean }> => {
+      try {
+        const posRes = await requestXtApi('GET', '/future/user/v1/position/list', 'application/x-www-form-urlencoded', { symbol: xtSymbol }, apiKey, secretKey);
+        const list = Array.isArray(posRes?.result) ? posRes.result : [];
+        const match = list.find((p: any) => p.symbol === xtSymbol && (String(p.positionSide || '').toUpperCase() === positionSide || !p.positionSide));
+        if (match) {
+          const size = parsePositiveNum(match.availableCloseSize, match.positionSize, match.holdAmount, match.amount);
+          return { qty: size, exists: size > 0 };
+        }
+        if (posRes?.returnCode === 0) return { qty: 0, exists: false };
+      } catch {}
+      const fallbackQty = contractQty && contractQty > 0 ? contractQty : 0;
+      return { qty: fallbackQty, exists: fallbackQty > 0 };
+    };
+
+    let fresh = await fetchFreshCloseQty();
+    if (!fresh.exists) {
       await markClosedInDb();
       return { success: true, message: 'پوزیشن از قبل در صرافی بسته شده است' };
     }
-    if (attempt === 1) {
-      await sleep(450);
-      fresh = await fetchFreshCloseQty();
-      if (!fresh.exists) {
-        await markClosedInDb();
-        return { success: true, message: 'پوزیشن در صرافی بسته شد' };
-      }
-      if (fresh.qty > 0) qtyToClose = fresh.qty;
-    }
-  }
 
-  return {
-    success: false,
-    error: orderRes?.msgInfo || orderRes?.error?.msg || orderRes?.error?.code || 'خطا در بستن پوزیشن در صرافی XT',
-  };
+    let qtyToClose = fresh.qty > 0 ? fresh.qty : (contractQty && contractQty > 0 ? contractQty : 0);
+
+    // 3. Send market close order (with 1 automatic retry using fresh availableCloseSize; never call global close-all!)
+    let orderRes: any = null;
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      if (qtyToClose <= 0) break;
+      const closePayload: any = {
+        symbol: xtSymbol,
+        orderSide: exitSide,
+        orderType: 'MARKET',
+        positionSide,
+        origQty: qtyToClose,
+      };
+      orderRes = await requestXtApi('POST', '/future/trade/v1/order/create', 'application/json', closePayload, apiKey, secretKey);
+      if (orderRes?.returnCode === 0) {
+        await markClosedInDb();
+        addServerScannerLog('info', `✅ پوزیشن ${xtSymbol.toUpperCase()} (${positionSide}) با موفقیت با قیمت مارکت در صرافی بسته شد (حجم: ${qtyToClose} قرارداد).`, xtSymbol);
+        return { success: true, result: orderRes.result, message: 'پوزیشن با موفقیت بسته شد' };
+      }
+      if (orderRes?.error?.code === 'insufficient_leveling_quantity') {
+        await markClosedInDb();
+        return { success: true, message: 'پوزیشن از قبل در صرافی بسته شده است' };
+      }
+      console.warn(`[XT Close Position Attempt ${attempt}] ${xtSymbol} (${positionSide}) qty=${qtyToClose} failed:`, JSON.stringify(orderRes));
+      if (attempt === 1) {
+        await sleep(450);
+        fresh = await fetchFreshCloseQty();
+        if (!fresh.exists) {
+          await markClosedInDb();
+          return { success: true, message: 'پوزیشن در صرافی بسته شد' };
+        }
+        if (fresh.qty > 0) qtyToClose = fresh.qty;
+      }
+    }
+
+    return {
+      success: false,
+      error: [
+        orderRes?.error?.code,
+        orderRes?.error?.msg,
+        orderRes?.msgInfo,
+      ].filter(Boolean).join(' - ') || 'خطا در بستن پوزیشن در صرافی XT',
+    };
+  } finally {
+    closingPositionKeys.delete(lockKey);
+  }
 }
 
 // XT Dedicated Position Close Endpoint
@@ -3239,14 +3441,10 @@ app.post('/api/cloudsql/promote-dataset', async (req, res) => {
 app.delete('/api/cloudsql/dataset/:id', async (req, res) => {
   try {
     const { id } = req.params;
-    serverDatasetCandleCache.delete(id);
-    deleteLocalDatasetMeta(id);
-    try {
-      const diskDir = path.join('/tmp', 'candle_chunks', id);
-      if (fs.existsSync(diskDir)) {
-        fs.rmSync(diskDir, { recursive: true, force: true });
-      }
-    } catch {}
+    if (!isSafeDatasetId(id)) {
+      return res.status(400).json({ success: false, error: 'شناسه دیتاست نامعتبر است.' });
+    }
+    invalidateDatasetCaches(id);
 
     const initRes = await ensureDatabaseInitialized();
     if (!initRes.success) {
@@ -3752,12 +3950,61 @@ function computeSymbolsSignature(symbols?: string[] | null): string {
   return `${normalized.length}:${normalized.slice(0, 5).join(',')}:${normalized[normalized.length - 1]}`;
 }
 
+const SAFE_DATASET_ID_RE = /^[a-zA-Z0-9._-]{1,140}$/;
+
+function isSafeDatasetId(datasetId: unknown): datasetId is string {
+  return typeof datasetId === 'string' && SAFE_DATASET_ID_RE.test(datasetId) && !datasetId.includes('..');
+}
+
 function getCandleChunksBaseDir(): string {
-  return path.join('/tmp', 'candle_chunks');
+  return path.join(process.cwd(), 'data', 'candle_chunks');
+}
+
+function resolveSafeDatasetDir(datasetId: string, baseDir?: string): string | null {
+  if (!isSafeDatasetId(datasetId)) return null;
+  const resolvedBase = path.resolve(baseDir || getCandleChunksBaseDir());
+  const resolvedTarget = path.resolve(resolvedBase, datasetId);
+  if (!resolvedTarget.startsWith(resolvedBase + path.sep)) return null;
+  return resolvedTarget;
 }
 
 function getLocalDatasetsIndexPath(): string {
   return path.join(getCandleChunksBaseDir(), '_datasets_index.json');
+}
+
+function getLastBacktestFilePath(): string {
+  return path.join(process.cwd(), 'data', 'last-backtest.json');
+}
+
+function loadLastBacktestSnapshot(): any | null {
+  try {
+    const p = getLastBacktestFilePath();
+    if (!fs.existsSync(p)) return null;
+    const parsed = JSON.parse(fs.readFileSync(p, 'utf8'));
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveLastBacktestSnapshot(snapshot: any): void {
+  try {
+    if (!snapshot || !snapshot.datasetId) return;
+    const p = getLastBacktestFilePath();
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    const tmp = `${p}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(snapshot), 'utf8');
+    fs.renameSync(tmp, p);
+  } catch (err: any) {
+    console.warn('[LastBacktest] Failed to save snapshot:', err?.message);
+  }
+}
+
+function clearLastBacktestSnapshot(): void {
+  try {
+    const p = getLastBacktestFilePath();
+    if (fs.existsSync(p)) fs.unlinkSync(p);
+  } catch {}
 }
 
 function getLocalMlModelsPath(): string {
@@ -3779,12 +4026,15 @@ function writeLocalDatasetsIndex(indexObj: Record<string, any>): void {
   try {
     const base = getCandleChunksBaseDir();
     fs.mkdirSync(base, { recursive: true });
-    fs.writeFileSync(getLocalDatasetsIndexPath(), JSON.stringify(indexObj));
+    const p = getLocalDatasetsIndexPath();
+    const tmp = `${p}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(indexObj));
+    fs.renameSync(tmp, p);
   } catch {}
 }
 
 function upsertLocalDatasetMeta(meta: any): void {
-  if (!meta || !meta.id) return;
+  if (!meta || !isSafeDatasetId(meta.id)) return;
   try {
     const idx = readLocalDatasetsIndex();
     const existing = idx[meta.id] || {};
@@ -3801,7 +4051,7 @@ function upsertLocalDatasetMeta(meta: any): void {
 }
 
 function deleteLocalDatasetMeta(datasetId: string): void {
-  if (!datasetId) return;
+  if (!isSafeDatasetId(datasetId)) return;
   try {
     const idx = readLocalDatasetsIndex();
     if (idx[datasetId]) {
@@ -3813,9 +4063,11 @@ function deleteLocalDatasetMeta(datasetId: string): void {
 
 function writeLocalDatasetChunk(datasetId: string, chunkIndex: number, items: any[]): void {
   try {
-    const dir = path.join(getCandleChunksBaseDir(), datasetId);
+    const dir = resolveSafeDatasetDir(datasetId);
+    if (!dir) return;
     fs.mkdirSync(dir, { recursive: true });
-    const filePath = path.join(dir, `chunk_${String(chunkIndex).padStart(5, '0')}.json`);
+    const safeIdx = Math.max(0, Math.floor(Number(chunkIndex) || 0));
+    const filePath = path.join(dir, `chunk_${String(safeIdx).padStart(5, '0')}.json`);
     const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
     fs.writeFileSync(tmpPath, JSON.stringify(items));
     fs.renameSync(tmpPath, filePath);
@@ -3824,15 +4076,16 @@ function writeLocalDatasetChunk(datasetId: string, chunkIndex: number, items: an
 
 function finalizeLocalDatasetCompleteFlag(datasetId: string, chunkCount: number): void {
   try {
-    const dir = path.join(getCandleChunksBaseDir(), datasetId);
+    const dir = resolveSafeDatasetDir(datasetId);
+    if (!dir) return;
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, '_complete.flag'), String(chunkCount));
   } catch {}
 }
 
 function countLocalDatasetChunks(datasetId: string): number {
-  const dir = path.join(getCandleChunksBaseDir(), datasetId);
-  if (!fs.existsSync(dir)) return 0;
+  const dir = resolveSafeDatasetDir(datasetId);
+  if (!dir || !fs.existsSync(dir)) return 0;
   try {
     const files = fs.readdirSync(dir).filter((f) => f.startsWith('chunk_') && f.endsWith('.json'));
     let validCount = 0;
@@ -3849,8 +4102,8 @@ function countLocalDatasetChunks(datasetId: string): number {
 }
 
 function listLocalDatasetChunkIndices(datasetId: string): number[] {
-  const dir = path.join(getCandleChunksBaseDir(), datasetId);
-  if (!fs.existsSync(dir)) return [];
+  const dir = resolveSafeDatasetDir(datasetId);
+  if (!dir || !fs.existsSync(dir)) return [];
   try {
     const out: number[] = [];
     for (const f of fs.readdirSync(dir)) {
@@ -3864,7 +4117,10 @@ function listLocalDatasetChunkIndices(datasetId: string): number[] {
 }
 
 function readSingleLocalDatasetChunk(datasetId: string, chunkIndex: number): any[] | null {
-  const filePath = path.join(getCandleChunksBaseDir(), datasetId, `chunk_${String(chunkIndex).padStart(5, '0')}.json`);
+  const dir = resolveSafeDatasetDir(datasetId);
+  if (!dir) return null;
+  const safeIdx = Math.max(0, Math.floor(Number(chunkIndex) || 0));
+  const filePath = path.join(dir, `chunk_${String(safeIdx).padStart(5, '0')}.json`);
   if (!fs.existsSync(filePath)) return null;
   try {
     const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
@@ -3875,8 +4131,8 @@ function readSingleLocalDatasetChunk(datasetId: string, chunkIndex: number): any
 }
 
 function readLocalDatasetChunks(datasetId: string, onlyIndices?: number[]): { chunkIndex: number; items: any[] }[] {
-  const dir = path.join(getCandleChunksBaseDir(), datasetId);
-  if (!fs.existsSync(dir)) return [];
+  const dir = resolveSafeDatasetDir(datasetId);
+  if (!dir || !fs.existsSync(dir)) return [];
   try {
     let files = fs.readdirSync(dir).filter((f) => f.startsWith('chunk_') && f.endsWith('.json')).sort();
     if (Array.isArray(onlyIndices) && onlyIndices.length > 0) {
@@ -3904,8 +4160,8 @@ function listLocalDatasets(): any[] {
   const resultMap = new Map<string, any>();
 
   for (const [id, meta] of Object.entries(idx)) {
-    const dir = path.join(base, id);
-    if (!fs.existsSync(dir)) continue;
+    const dir = resolveSafeDatasetDir(id, base);
+    if (!dir || !fs.existsSync(dir)) continue;
     const files = fs.readdirSync(dir).filter((f) => f.startsWith('chunk_') && f.endsWith('.json'));
     if (files.length === 0) continue;
     resultMap.set(id, { ...meta, chunk_count: files.length, source: 'local' });
@@ -3916,8 +4172,9 @@ function listLocalDatasets(): any[] {
       const dirs = fs.readdirSync(base, { withFileTypes: true }).filter((d) => d.isDirectory());
       for (const d of dirs) {
         const id = d.name;
-        if (resultMap.has(id)) continue;
-        const dirPath = path.join(base, id);
+        if (!isSafeDatasetId(id) || resultMap.has(id)) continue;
+        const dirPath = resolveSafeDatasetDir(id, base);
+        if (!dirPath) continue;
         const files = fs.readdirSync(dirPath).filter((f) => f.startsWith('chunk_') && f.endsWith('.json')).sort();
         if (files.length === 0) continue;
 
@@ -4015,12 +4272,21 @@ function upsertLocalMlModel(model: ZigZagMlModel, makeActive?: boolean): void {
 function invalidateDatasetCaches(datasetId: string) {
   serverDatasetCandleCache.delete(datasetId);
   deleteLocalDatasetMeta(datasetId);
-  const diskCacheDir = path.join('/tmp', 'candle_chunks', datasetId);
-  try {
-    if (fs.existsSync(diskCacheDir)) {
-      fs.rmSync(diskCacheDir, { recursive: true, force: true });
-    }
-  } catch {}
+  const dirsToRemove = [
+    resolveSafeDatasetDir(datasetId),
+    resolveSafeDatasetDir(datasetId, path.join('/tmp', 'candle_chunks')),
+  ].filter(Boolean) as string[];
+  for (const diskCacheDir of dirsToRemove) {
+    try {
+      if (fs.existsSync(diskCacheDir)) {
+        fs.rmSync(diskCacheDir, { recursive: true, force: true });
+      }
+    } catch {}
+  }
+  const snap = loadLastBacktestSnapshot();
+  if (snap && snap.datasetId === datasetId) {
+    clearLastBacktestSnapshot();
+  }
 }
 
 function isExactStoredConfigMatch(
@@ -5270,6 +5536,27 @@ async function runServerBacktestCycle(params: {
       }
     }
 
+    // Persist authoritative cross-browser last-backtest snapshot to disk (data/last-backtest.json)
+    saveLastBacktestSnapshot({
+      datasetId,
+      exchange: effectiveExchange,
+      timeframe,
+      startTime: toMsSafe(startTime) || null,
+      endTime: toMsSafe(endTime) || null,
+      strategyId,
+      strategyConfig: persistedCfg,
+      symbols: Array.isArray(symbols) && symbols.length > 0 ? symbols : savedSymbolsList,
+      savedSymbolsList,
+      symbolCount: savedSymbolsCount,
+      totalCandles,
+      dataSizeFormatted,
+      lastRunAt: serverBacktestState.lastRunAt,
+      results: serverBacktestState.results,
+      allTrades: serverBacktestState.allTrades,
+      skippedSymbols: serverBacktestState.skippedSymbols,
+      requestedSymbolsCount: serverBacktestState.requestedSymbolsCount,
+    });
+
     // 4. Persist final results in PostgreSQL safely (non-blocking)
     if (isDbAvailable) {
       try {
@@ -5984,6 +6271,219 @@ app.get('/api/backtest/status', (req, res) => {
   });
 });
 
+// 6.5.3.0 Get Latest Completed Backtest Across Browsers (PG + Persistent Disk Snapshot + Local Datasets)
+app.get('/api/backtest/last', async (req, res) => {
+  try {
+    const includeTrades = req.query.includeTrades === 'true';
+    const diskSnap = loadLastBacktestSnapshot();
+    let best: any = null;
+
+    // 1) Inspect PostgreSQL for the newest dataset with chunks/results
+    try {
+      const initRes = await ensureDatabaseInitialized();
+      if (initRes.success) {
+        const pgRes = await pool.query(
+          `SELECT cd.id, cd.name, cd.exchange, cd.timeframe, cd.start_time, cd.end_time,
+                  cd.symbol_count, cd.total_candles, cd.symbols_list, cd.data_size_formatted,
+                  cd.status, cd.strategy_id, cd.strategy_config_json, cd.results_json, cd.updated_at, cd.created_at
+           FROM candle_datasets cd
+           WHERE EXISTS (SELECT 1 FROM candle_chunks cc WHERE cc.dataset_id = cd.id)
+           ORDER BY GREATEST(cd.updated_at, cd.created_at) DESC NULLS LAST, cd.total_candles DESC
+           LIMIT 1;`
+        );
+        if (pgRes.rows.length > 0) {
+          const row = pgRes.rows[0];
+          let parsedResults: any[] = [];
+          let parsedTrades: any[] = [];
+          let parsedSkipped: any[] = [];
+          let parsedReqCount = 0;
+          if (row.results_json) {
+            try {
+              const rj = typeof row.results_json === 'string' ? JSON.parse(row.results_json) : row.results_json;
+              if (Array.isArray(rj?.results)) parsedResults = rj.results;
+              if (Array.isArray(rj?.allTrades)) parsedTrades = rj.allTrades;
+              if (Array.isArray(rj?.skippedSymbols)) parsedSkipped = rj.skippedSymbols;
+              if (Number(rj?.requestedSymbolsCount) > 0) parsedReqCount = Number(rj.requestedSymbolsCount);
+            } catch {}
+          }
+          let symbolsArr: string[] = [];
+          if (row.symbols_list) {
+            try {
+              const sl = typeof row.symbols_list === 'string' ? JSON.parse(row.symbols_list) : row.symbols_list;
+              if (Array.isArray(sl)) symbolsArr = sl;
+            } catch {}
+          }
+          let cfgObj: any = null;
+          if (row.strategy_config_json) {
+            try {
+              cfgObj = typeof row.strategy_config_json === 'string' ? JSON.parse(row.strategy_config_json) : row.strategy_config_json;
+            } catch {}
+          }
+          const stMs = Number(row.start_time || cfgObj?.startTime || 0) || null;
+          const enMs = Number(row.end_time || cfgObj?.endTime || 0) || null;
+          best = {
+            datasetId: row.id,
+            name: row.name,
+            exchange: row.exchange || 'xt',
+            timeframe: row.timeframe || '5m',
+            startTime: stMs,
+            endTime: enMs,
+            strategyId: row.strategy_id || 'strategy_1_e_breakout',
+            strategyConfig: cfgObj,
+            symbols: symbolsArr,
+            symbolCount: Number(row.symbol_count || symbolsArr.length || 0),
+            totalCandles: Number(row.total_candles || 0),
+            dataSizeFormatted: row.data_size_formatted || '0 B',
+            lastRunAt: row.updated_at || row.created_at || null,
+            results: parsedResults,
+            allTrades: parsedTrades,
+            skippedSymbols: parsedSkipped,
+            requestedSymbolsCount: parsedReqCount || symbolsArr.length,
+            source: 'postgres',
+          };
+        }
+      }
+    } catch {}
+
+    // 2) Compare against persistent disk snapshot (data/last-backtest.json)
+    if (diskSnap && diskSnap.datasetId) {
+      const snapTime = new Date(diskSnap.lastRunAt || 0).getTime();
+      const bestTime = best ? new Date(best.lastRunAt || 0).getTime() : 0;
+      const diskHasChunks = countLocalDatasetChunks(diskSnap.datasetId) > 0;
+      if (!best || (snapTime >= bestTime && (diskHasChunks || (Array.isArray(diskSnap.results) && diskSnap.results.length > 0)))) {
+        best = {
+          datasetId: diskSnap.datasetId,
+          exchange: diskSnap.exchange || 'xt',
+          timeframe: diskSnap.timeframe || '5m',
+          startTime: Number(diskSnap.startTime || 0) || null,
+          endTime: Number(diskSnap.endTime || 0) || null,
+          strategyId: diskSnap.strategyId || 'strategy_1_e_breakout',
+          strategyConfig: diskSnap.strategyConfig || null,
+          symbols: Array.isArray(diskSnap.symbols) ? diskSnap.symbols : (Array.isArray(diskSnap.savedSymbolsList) ? diskSnap.savedSymbolsList : []),
+          symbolCount: Number(diskSnap.symbolCount || 0),
+          totalCandles: Number(diskSnap.totalCandles || 0),
+          dataSizeFormatted: diskSnap.dataSizeFormatted || '0 B',
+          lastRunAt: diskSnap.lastRunAt || null,
+          results: Array.isArray(diskSnap.results) ? diskSnap.results : [],
+          allTrades: Array.isArray(diskSnap.allTrades) ? diskSnap.allTrades : [],
+          skippedSymbols: Array.isArray(diskSnap.skippedSymbols) ? diskSnap.skippedSymbols : [],
+          requestedSymbolsCount: Number(diskSnap.requestedSymbolsCount || 0),
+          source: 'disk',
+        };
+      }
+    }
+
+    // 3) Fallback to newest local disk dataset in data/candle_chunks
+    if (!best) {
+      const localList = listLocalDatasets();
+      if (localList.length > 0) {
+        const ld = localList[0];
+        let parsedResults: any[] = [];
+        let parsedTrades: any[] = [];
+        let parsedSkipped: any[] = [];
+        if (ld.results_json) {
+          try {
+            const rj = typeof ld.results_json === 'string' ? JSON.parse(ld.results_json) : ld.results_json;
+            if (Array.isArray(rj?.results)) parsedResults = rj.results;
+            if (Array.isArray(rj?.allTrades)) parsedTrades = rj.allTrades;
+            if (Array.isArray(rj?.skippedSymbols)) parsedSkipped = rj.skippedSymbols;
+          } catch {}
+        }
+        let symbolsArr: string[] = [];
+        if (ld.symbols_list) {
+          try {
+            const sl = typeof ld.symbols_list === 'string' ? JSON.parse(ld.symbols_list) : ld.symbols_list;
+            if (Array.isArray(sl)) symbolsArr = sl;
+          } catch {}
+        }
+        best = {
+          datasetId: ld.id,
+          exchange: ld.exchange || 'xt',
+          timeframe: ld.timeframe || '5m',
+          startTime: Number(ld.start_time || 0) || null,
+          endTime: Number(ld.end_time || 0) || null,
+          strategyId: ld.strategy_id || 'strategy_1_e_breakout',
+          strategyConfig: ld.strategy_config_json ? (() => { try { return JSON.parse(ld.strategy_config_json); } catch { return null; } })() : null,
+          symbols: symbolsArr,
+          symbolCount: Number(ld.symbol_count || symbolsArr.length || 0),
+          totalCandles: Number(ld.total_candles || 0),
+          dataSizeFormatted: ld.data_size_formatted || '0 B',
+          lastRunAt: ld.updated_at || ld.created_at || null,
+          results: parsedResults,
+          allTrades: parsedTrades,
+          skippedSymbols: parsedSkipped,
+          requestedSymbolsCount: symbolsArr.length,
+          source: 'local',
+        };
+      }
+    }
+
+    // 4) Fallback to in-memory serverBacktestState if active/completed
+    if (!best && serverBacktestState.datasetId && (serverBacktestState.results.length > 0 || serverBacktestState.totalCandles > 0)) {
+      best = {
+        datasetId: serverBacktestState.datasetId,
+        exchange: serverBacktestState.exchange || 'xt',
+        timeframe: serverBacktestState.timeframe || '5m',
+        startTime: serverBacktestState.startTime || null,
+        endTime: serverBacktestState.endTime || null,
+        strategyId: 'strategy_1_e_breakout',
+        strategyConfig: null,
+        symbols: serverBacktestState.results.map((r: any) => r.symbol).filter(Boolean),
+        symbolCount: serverBacktestState.symbolCount || serverBacktestState.results.length,
+        totalCandles: serverBacktestState.totalCandles || 0,
+        dataSizeFormatted: serverBacktestState.dataSizeFormatted || '0 B',
+        lastRunAt: serverBacktestState.lastRunAt || null,
+        results: serverBacktestState.results,
+        allTrades: serverBacktestState.allTrades,
+        skippedSymbols: serverBacktestState.skippedSymbols || [],
+        requestedSymbolsCount: serverBacktestState.requestedSymbolsCount || serverBacktestState.results.length,
+        source: 'memory',
+      };
+    }
+
+    if (!best) {
+      return res.json({ success: true, exists: false, backtest: null });
+    }
+
+    const totalTrades = Array.isArray(best.allTrades) ? best.allTrades.length : 0;
+    const totalResults = Array.isArray(best.results) ? best.results.length : 0;
+    const tfMs = getTimeframeMs(best.timeframe || '5m');
+    const spanMs = best.startTime && best.endTime && best.endTime > best.startTime ? best.endTime - best.startTime : 0;
+    const estimatedCandles = spanMs > 0 ? Math.max(50, Math.round(spanMs / tfMs)) : 8640;
+    const daysSpan = spanMs > 0 ? Math.max(1, Math.round(spanMs / (24 * 60 * 60 * 1000))) : null;
+
+    res.json({
+      success: true,
+      exists: true,
+      backtest: {
+        datasetId: best.datasetId,
+        exchange: best.exchange,
+        timeframe: best.timeframe,
+        startTime: best.startTime,
+        endTime: best.endTime,
+        daysSpan,
+        estimatedCandles,
+        strategyId: best.strategyId,
+        strategyConfig: best.strategyConfig,
+        symbols: best.symbols,
+        symbolCount: best.symbolCount || (Array.isArray(best.symbols) ? best.symbols.length : 0),
+        totalCandles: best.totalCandles,
+        dataSizeFormatted: best.dataSizeFormatted,
+        lastRunAt: best.lastRunAt,
+        resultsCount: totalResults,
+        allTradesCount: totalTrades,
+        results: includeTrades ? best.results : [],
+        allTrades: includeTrades ? best.allTrades : [],
+        skippedSymbols: includeTrades ? best.skippedSymbols : [],
+        requestedSymbolsCount: best.requestedSymbolsCount,
+        source: best.source,
+      },
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || 'خطا در بازیابی آخرین بک‌تست' });
+  }
+});
+
 // 6.5.3.1 Dataset Integrity & Diagnostics Endpoint (verifies PostgreSQL chunks vs disk cache)
 app.get('/api/backtest/dataset-diagnostics', async (req, res) => {
   try {
@@ -6445,14 +6945,7 @@ app.delete('/api/backtest/range', async (req, res) => {
     }
 
     for (const dId of idsToDelete) {
-      serverDatasetCandleCache.delete(dId);
-      deleteLocalDatasetMeta(dId);
-      try {
-        const diskDir = path.join('/tmp', 'candle_chunks', dId);
-        if (fs.existsSync(diskDir)) {
-          fs.rmSync(diskDir, { recursive: true, force: true });
-        }
-      } catch {}
+      invalidateDatasetCaches(dId);
     }
 
     // Always clear active serverBacktestState
@@ -6501,12 +6994,14 @@ const handleClearAllCandles = async (_req: any, res: any) => {
     serverDatasetCandleCache.clear();
     SERVER_CANDLE_BUFFER.clear();
 
-    try {
-      const diskBase = path.join('/tmp', 'candle_chunks');
-      if (fs.existsSync(diskBase)) {
-        fs.rmSync(diskBase, { recursive: true, force: true });
-      }
-    } catch {}
+    clearLastBacktestSnapshot();
+    for (const diskBase of [getCandleChunksBaseDir(), path.join('/tmp', 'candle_chunks')]) {
+      try {
+        if (fs.existsSync(diskBase)) {
+          fs.rmSync(diskBase, { recursive: true, force: true });
+        }
+      } catch {}
+    }
 
     serverBacktestState.isScanning = false;
     serverBacktestState.stage = 'idle';
@@ -7178,7 +7673,8 @@ async function ensureDatasetChunksCachedOnDisk(
   maxChunksToLoad: number = Infinity,
   checkStop?: () => boolean
 ): Promise<boolean> {
-  const diskCacheDir = path.join('/tmp', 'candle_chunks', datasetId);
+  const diskCacheDir = resolveSafeDatasetDir(datasetId);
+  if (!diskCacheDir) return false;
   const completeFlagPath = path.join(diskCacheDir, '_complete.flag');
   try {
     fs.mkdirSync(diskCacheDir, { recursive: true });
@@ -7369,8 +7865,8 @@ async function forEachDatasetChunkSymbol(
   onSymbol: (pair: { symbol: string; baseAsset: string; quoteAsset: string }, candles: CandleData[]) => void | Promise<void>
 ): Promise<number> {
   await ensureDatasetChunksCachedOnDisk(datasetId, options.onProgress, Infinity, options.checkStop);
-  const diskCacheDir = path.join('/tmp', 'candle_chunks', datasetId);
-  if (!fs.existsSync(diskCacheDir)) return 0;
+  const diskCacheDir = resolveSafeDatasetDir(datasetId);
+  if (!diskCacheDir || !fs.existsSync(diskCacheDir)) return 0;
 
   const files = fs.readdirSync(diskCacheDir).filter((f) => f.startsWith('chunk_') && f.endsWith('.json')).sort();
   const symbolsFilterSet = buildSymbolFilterSet(options.symbols);
@@ -8909,106 +9405,55 @@ function scheduleNextAlignedScannerRun(overrideIntervalMs?: number) {
   }, delayMs);
 }
 
-// Dedicated 60-second Time-Stop Guardian (closes expired XT positions promptly even between 15m/1h/4h candle boundaries)
+// Dedicated 30-second Time-Stop & Breakeven Guardian (enforces Time-Stop independently of autopilot running state)
 let isTimeStopGuardianBusy = false;
-setInterval(async () => {
-  if (isTimeStopGuardianBusy || serverScannerState.isScanning || manualStopRequested) return;
-  const cfg = serverScannerState.config;
-  if (!serverScannerState.isRunning || !cfg?.isLiveExecution || cfg?.exchange !== 'xt') return;
+async function runXtTimeStopGuardian(triggerSource: 'interval' | 'startup' | 'positions_poll' = 'interval'): Promise<void> {
+  if (isTimeStopGuardianBusy) return;
+  if (!DEFAULT_XT_API_KEY || !DEFAULT_XT_SECRET_KEY) return;
+  const cfg = typeof serverScannerState !== 'undefined' ? serverScannerState.config : undefined;
+  if (cfg?.exchange === 'binance') return;
 
   isTimeStopGuardianBusy = true;
   try {
-    const [posRes, posDetailRes, activeDbTrades] = await Promise.all([
-      requestXtApi('GET', '/future/user/v1/position/list', 'application/x-www-form-urlencoded').catch(() => null),
-      requestXtApi('GET', '/future/user/v1/position', 'application/x-www-form-urlencoded').catch(() => null),
-      getActiveLiveTradesFromDb().catch(() => []),
-    ]);
-    if (!posRes || posRes.returnCode !== 0 || !Array.isArray(posRes.result)) return;
+    const resolvedPositions = await resolveXtPositionsWithTimeStop({
+      apiKey: DEFAULT_XT_API_KEY,
+      secretKey: DEFAULT_XT_SECRET_KEY,
+    });
+    if (resolvedPositions.length === 0) return;
 
-    const openPositions = posRes.result.filter(
-      (p: any) => parsePositiveNum(p.positionSize, p.holdAmount, p.availableCloseSize, p.amount) > 0
-    );
-    if (openPositions.length === 0) return;
-
-    const detailItems = Array.isArray(posDetailRes?.result) ? posDetailRes.result : [];
     const activeMl = getActiveMlModel();
     const mlTargetRR = activeMl.targetRR && activeMl.targetRR > 0
       ? activeMl.targetRR
-      : (activeMl.slAtrMult > 0 && activeMl.tpAtrMult > 0 ? activeMl.tpAtrMult / activeMl.slAtrMult : 1.45);
+      : (activeMl.slAtrMult > 0 && activeMl.tpAtrMult > 0 ? activeMl.tpAtrMult / activeMl.slAtrMult : 1.5);
     const mlBeTriggerR = activeMl.beTriggerR && activeMl.beTriggerR > 0 ? activeMl.beTriggerR : 0;
     const mlBeLockR = activeMl.beLockR ?? 0;
 
-    let recentOrders: any[] | null = null;
-    for (const pos of openPositions) {
-      const cleanSym = (pos.symbol || '').toLowerCase().replace(/[-_]/g, '');
+    for (const pos of resolvedPositions) {
+      const xtSym = toXtSymbol(pos.symbol);
       const posSide: 'LONG' | 'SHORT' = String(pos.positionSide || 'LONG').toUpperCase() === 'SHORT' ? 'SHORT' : 'LONG';
-      const entryOrderSide = posSide === 'SHORT' ? 'SELL' : 'BUY';
+      const posKey = `${xtSym}:${posSide}`;
+      const tf = pos.timeframe || cfg?.timeframe || '5m';
+      const entryP = Number(pos.entryPrice || 0);
+      const slP = Number(pos.triggerStopPrice || 0);
+      const tpP = Number(pos.triggerProfitPrice || 0);
+      const markP = Number(pos.markPrice || 0);
 
-      const dbTrade = activeDbTrades.find(
-        (d: any) =>
-          (d.symbol || '').toLowerCase().replace(/[-_]/g, '') === cleanSym &&
-          (!d.pos_side || String(d.pos_side).toUpperCase() === posSide)
-      );
-      const matchExec = serverScannerState.executionLogs?.find(
-        (ex: any) =>
-          ex.status !== 'FAILED' &&
-          (ex.symbol || '').toLowerCase().replace(/[-_]/g, '') === cleanSym &&
-          (!ex.posSide || String(ex.posSide).toUpperCase() === posSide)
-      );
-
-      let openTimeMs = dbTrade?.created_at
-        ? new Date(dbTrade.created_at).getTime()
-        : (matchExec?.timestamp || matchExec?.time ? new Date(matchExec.timestamp || matchExec.time).getTime() : 0);
-
-      let matchEntryOrd: any = null;
-      if (!openTimeMs || !Number.isFinite(openTimeMs)) {
-        if (recentOrders === null) {
-          const ordRes = await requestXtApi('GET', '/future/trade/v1/order/list-history', 'application/x-www-form-urlencoded', { limit: '150' }).catch(() => null);
-          recentOrders = Array.isArray(ordRes?.result?.items) ? ordRes.result.items : [];
-        }
-        matchEntryOrd = recentOrders.find(
-          (o: any) =>
-            (o.symbol || '').toLowerCase().replace(/[-_]/g, '') === cleanSym &&
-            String(o.positionSide || '').toUpperCase() === posSide &&
-            String(o.orderSide || '').toUpperCase() === entryOrderSide &&
-            String(o.state || '').toUpperCase() === 'FILLED'
-        );
-        openTimeMs = Number(matchEntryOrd?.createdTime || 0);
-      }
-
-      if (!openTimeMs || !Number.isFinite(openTimeMs)) continue;
-
-      const tf = dbTrade?.timeframe || matchExec?.timeframe || cfg.timeframe || '5m';
-      const entryP = parseFloat(pos.entryPrice || pos.openPrice || '0');
-      const slP = parseFloat(pos.triggerStopPrice || matchEntryOrd?.triggerStopPrice || dbTrade?.stop_loss || '0');
-      const tpP = parseFloat(pos.triggerProfitPrice || matchEntryOrd?.triggerProfitPrice || dbTrade?.take_profit || '0');
-      const matchDetail = detailItems.find((d: any) => d.symbol === pos.symbol && d.positionSide === posSide);
-      const markP = parseFloat(matchDetail?.calMarkPrice || pos.markPrice || '0');
-      const posRR = entryP > 0 && slP > 0 && tpP > 0 && Math.abs(entryP - slP) > 0
-        ? Math.abs(tpP - entryP) / Math.abs(entryP - slP)
-        : 0;
-      const posSlPct = entryP > 0 && slP > 0 ? (Math.abs(entryP - slP) / entryP) * 100 : 0;
-
-      const isMlPos =
-        dbTrade?.strategy_name === 'strategy_4_ml_zigzag' ||
-        matchExec?.strategyName === 'strategy_4_ml_zigzag' ||
-        (!dbTrade?.strategy_name && cfg.strategyId === 'strategy_4_ml_zigzag') ||
-        (posRR > 0 && Math.abs(posRR - mlTargetRR) <= 0.12 && posSlPct >= Math.max(2.0, (activeMl.minSlPct ?? 3.0) - 0.6));
-
-      // Live Breakeven Protect parity for ML v10 (moves SL once when unrealized gain reaches beTriggerR)
-      if (isMlPos && mlBeTriggerR > 0 && entryP > 0 && tpP > 0 && markP > 0 && mlTargetRR > 0) {
+      // Live Breakeven Protect parity for ML (uses per-trade model snapshot so updating ML model doesn't mutate open trades)
+      const posBeTriggerR = typeof pos.mlBeTriggerR === 'number' ? pos.mlBeTriggerR : mlBeTriggerR;
+      const posBeLockR = typeof pos.mlBeLockR === 'number' ? pos.mlBeLockR : mlBeLockR;
+      const posTargetRR = Number(pos.mlTargetRR) > 0 ? Number(pos.mlTargetRR) : mlTargetRR;
+      if (pos.isMlStrategy && posBeTriggerR > 0 && entryP > 0 && markP > 0 && (tpP > 0 || slP > 0) && posTargetRR > 0) {
         try {
-          const initSlDist = Math.abs(tpP - entryP) / mlTargetRR;
+          const initSlDist = tpP > 0 ? Math.abs(tpP - entryP) / posTargetRR : Math.abs(entryP - slP);
           if (initSlDist > 0) {
             const curR = posSide === 'LONG' ? (markP - entryP) / initSlDist : (entryP - markP) / initSlDist;
-            if (curR >= mlBeTriggerR) {
-              const xtSym = toXtSymbol(pos.symbol);
+            if (curR >= posBeTriggerR) {
               const profRes = await requestXtApi('GET', '/future/trade/v1/entrust/profit-list', 'application/x-www-form-urlencoded', { ps: '20', symbol: xtSym }).catch(() => null);
               const profItems = Array.isArray(profRes?.result?.items) ? profRes.result.items : [];
               const activeProfit = profItems.find(
                 (p: any) =>
                   p.symbol === xtSym &&
-                  p.positionSide === posSide &&
+                  String(p.positionSide || '').toUpperCase() === posSide &&
                   p.state !== 'PLATFORM_REVOCATION' &&
                   p.state !== 'TRIGGERED' &&
                   p.state !== 'CANCELED' &&
@@ -9017,12 +9462,15 @@ setInterval(async () => {
               const liveSl = activeProfit?.triggerStopPrice ? parseFloat(activeProfit.triggerStopPrice) : slP;
               const symMap = await getXtSymbolsOpenApiMap().catch(() => null);
               const symMeta = symMap?.get(xtSym);
-              const rawBeSl = posSide === 'LONG' ? entryP + initSlDist * mlBeLockR : entryP - initSlDist * mlBeLockR;
+              const tickTol = symMeta?.minStepPrice && symMeta.minStepPrice > 0 ? symMeta.minStepPrice * 0.5 : entryP * 1e-6;
+              const rawBeSl = posSide === 'LONG' ? entryP + initSlDist * posBeLockR : entryP - initSlDist * posBeLockR;
               const targetBeSl = symMeta ? quantizeXtPrice(rawBeSl, symMeta) : Number(rawBeSl.toPrecision(6));
               const needsBeMove =
                 activeProfit?.profitId &&
                 targetBeSl > 0 &&
-                (posSide === 'LONG' ? (liveSl <= 0 || targetBeSl > liveSl) && targetBeSl < markP : (liveSl <= 0 || targetBeSl < liveSl) && targetBeSl > markP);
+                (posSide === 'LONG'
+                  ? (liveSl <= 0 || targetBeSl > liveSl + tickTol) && targetBeSl < markP
+                  : (liveSl <= 0 || targetBeSl < liveSl - tickTol) && targetBeSl > markP);
               if (needsBeMove) {
                 const updRes = await requestXtApi('POST', '/future/trade/v1/entrust/update-profit-stop', 'application/json', {
                   profitId: activeProfit.profitId,
@@ -9032,7 +9480,7 @@ setInterval(async () => {
                 if (updRes && updRes.returnCode === 0) {
                   addServerScannerLog(
                     'trade',
-                    `🛡️ [محافظ سر‌به‌سر ML] حد ضرر ${xtSym.toUpperCase()} (${posSide}) به ${targetBeSl} (+${mlBeLockR}R) منتقل شد.`,
+                    `🛡️ [محافظ سر‌به‌سر ML] حد ضرر ${xtSym.toUpperCase()} (${posSide}) به ${targetBeSl} (+${posBeLockR}R) منتقل شد.`,
                     pos.symbol,
                     tf
                   );
@@ -9043,36 +9491,38 @@ setInterval(async () => {
         } catch {}
       }
 
-      const maxTsCandles = isMlPos ? (activeMl.timeStopCandles || 150) : (cfg.timeStopCandles || 80);
-      const candlesElapsed = Math.floor((Date.now() - openTimeMs) / getTimeframeMs(tf));
+      if (!pos.isTimeStopExpired) continue;
+      if (closingPositionKeys.has(posKey)) continue;
+      const cooldownUntil = timeStopCloseCooldown.get(posKey) || 0;
+      if (Date.now() < cooldownUntil) continue;
 
-      if ((isMlPos || cfg.timeStopEnabled !== false) && candlesElapsed >= maxTsCandles) {
+      addServerScannerLog(
+        'trade',
+        `⏰ [نگهبان Time-Stop (${triggerSource})] معامله ${String(pos.symbol).toUpperCase()} (${posSide} • ${tf}) پس از ${pos.candlesElapsed} کندل به سقف ${pos.maxTimeStopCandles} رسید؛ بستن خودکار در صرافی...`,
+        pos.symbol,
+        tf
+      );
+      const qty = parsePositiveNum(pos.availableCloseSize, pos.positionSize, pos.holdAmount, pos.contractQty, pos.amount);
+      const closeRes = await closePositionOnExchange(pos.symbol, posSide, qty, pos.profitId);
+      if (closeRes?.success) {
+        timeStopCloseCooldown.delete(posKey);
+        if (pos._dbTradeId) {
+          await markLiveTradesClosedInDb([pos._dbTradeId]).catch(() => {});
+        }
         addServerScannerLog(
-          'trade',
-          `⏰ [نگهبان Time-Stop] معامله ${String(pos.symbol).toUpperCase()} (${posSide} • ${tf}) پس از ${candlesElapsed} کندل به سقف ${maxTsCandles} رسید؛ بستن خودکار در صرافی...`,
+          'success',
+          `✅ [نگهبان Time-Stop] پوزیشن ${String(pos.symbol).toUpperCase()} (${posSide}) پس از ${pos.candlesElapsed} کندل با موفقیت بسته شد.`,
           pos.symbol,
           tf
         );
-        const qty = parsePositiveNum(pos.positionSize, pos.holdAmount, pos.availableCloseSize, pos.amount);
-        const closeRes = await closePositionOnExchange(pos.symbol, posSide, qty, pos.profitId);
-        if (closeRes?.success) {
-          if (dbTrade?.id) {
-            await markLiveTradesClosedInDb([dbTrade.id]).catch(() => {});
-          }
-          addServerScannerLog(
-            'success',
-            `✅ [نگهبان Time-Stop] پوزیشن ${String(pos.symbol).toUpperCase()} (${posSide}) پس از ${candlesElapsed} کندل با موفقیت بسته شد.`,
-            pos.symbol,
-            tf
-          );
-        } else {
-          addServerScannerLog(
-            'warning',
-            `⚠️ [نگهبان Time-Stop] خطا در بستن ${String(pos.symbol).toUpperCase()}: ${closeRes?.error || closeRes?.message || 'نامشخص'}`,
-            pos.symbol,
-            tf
-          );
-        }
+      } else if (!closeRes?.inProgress) {
+        timeStopCloseCooldown.set(posKey, Date.now() + 60 * 1000);
+        addServerScannerLog(
+          'warning',
+          `⚠️ [نگهبان Time-Stop] خطا در بستن ${String(pos.symbol).toUpperCase()}: ${closeRes?.error || closeRes?.message || 'نامشخص'} (تلاش مجدد تا ۶۰ ثانیه دیگر)`,
+          pos.symbol,
+          tf
+        );
       }
     }
   } catch (err: any) {
@@ -9080,7 +9530,11 @@ setInterval(async () => {
   } finally {
     isTimeStopGuardianBusy = false;
   }
-}, 60 * 1000);
+}
+
+setInterval(() => {
+  void runXtTimeStopGuardian('interval');
+}, 30 * 1000);
 
 const serverScannerState = {
   isRunning: false,
@@ -9365,10 +9819,14 @@ function getScannerPublicState() {
     id: string;
     name: string;
     version: number;
+    timeframe: string;
+    sideFilter: string;
     targetRR: number;
     slAtrMult: number;
     minSlPct: number;
     tpAtrMult: number;
+    beTriggerR: number;
+    beLockR: number;
     timeStopCandles: number;
     minAtrPct: number;
     minStretchPct: number;
@@ -9384,10 +9842,14 @@ function getScannerPublicState() {
       id: mlModel.id,
       name: mlModel.name,
       version: mlModel.version,
+      timeframe: mlModel.timeframe || '5m',
+      sideFilter: mlModel.sideFilter || 'BOTH',
       targetRR: resolvedRR,
       slAtrMult: mlModel.slAtrMult,
       minSlPct: mlModel.minSlPct ?? (mlModel.version >= 3 ? 3.0 : mlModel.version >= 2 ? 3.5 : 0),
       tpAtrMult: mlModel.tpAtrMult,
+      beTriggerR: mlModel.beTriggerR ?? 0,
+      beLockR: mlModel.beLockR ?? 0,
       timeStopCandles: mlModel.timeStopCandles || 144,
       minAtrPct: mlModel.minAtrPct,
       minStretchPct: mlModel.minStretchPct ?? (mlModel.version >= 3 ? 1.5 : mlModel.version >= 2 ? 4.0 : 0),
@@ -9450,15 +9912,17 @@ async function runServerScannerCycle(forceAllTimeframes: boolean = false) {
     ? cfg.symbols
     : ['btc_usdt', 'eth_usdt', 'sol_usdt', 'xrp_usdt', 'doge_usdt'];
 
-  let activeTargetSymbols = targetSymbols.filter((s) => !isXtNonCryptoOrExcludedSymbol(s));
   if (cfg.exchange === 'xt') {
     await getXtSymbolsOpenApiMap();
+  }
+  let activeTargetSymbols = targetSymbols.filter((s) => !isXtNonCryptoOrExcludedSymbol(s));
+  if (cfg.exchange === 'xt') {
     activeTargetSymbols = activeTargetSymbols.filter((s) => !unsupportedOpenApiXtSymbols.has(toXtSymbol(s)));
     const excludedCount = targetSymbols.length - activeTargetSymbols.length;
     if (excludedCount > 0) {
       addServerScannerLog(
         'info',
-        `🛡️ فیلتر OpenAPI فعال: تعداد ${excludedCount} نماد بدون پشتیبانی معاملات خودکار API از لیست اسکن حذف شدند (${activeTargetSymbols.length} نماد معتبر تحت اسکن قرار گرفتند).`
+        `🛡️ فیلتر OpenAPI و غیرکریپتو فعال: تعداد ${excludedCount} نماد غیرمجاز/سهام از لیست اسکن حذف شدند (${activeTargetSymbols.length} نماد معتبر تحت اسکن قرار گرفتند).`
       );
     }
   }
@@ -9564,25 +10028,45 @@ async function runServerScannerCycle(forceAllTimeframes: boolean = false) {
     };
     const activePositionSymbols = new Set<string>(openXtSymbolsSet);
 
+    const resolvedOpenXtList = cfg.exchange === 'xt' && openXtPositions.length > 0
+      ? await resolveXtPositionsWithTimeStop({
+          listItemsInput: openXtPositions,
+          activeDbTradesInput: activeDbTrades,
+        })
+      : [];
+    const resolvedXtBySym = new Map<string, ResolvedXtPosition>();
+    for (const rPos of resolvedOpenXtList) {
+      const cleanSym = (rPos.symbol || '').toLowerCase().replace(/[-_]/g, '');
+      resolvedXtBySym.set(`${cleanSym}:${rPos.positionSide}`, rPos);
+      if (!resolvedXtBySym.has(cleanSym)) resolvedXtBySym.set(cleanSym, rPos);
+    }
+
     for (const dbTrade of activeDbTrades) {
       const cleanDbSym = (dbTrade.symbol || '').toLowerCase().replace(/[-_]/g, '');
-      const tradeTf = dbTrade.timeframe || cfg.timeframe || '5m';
+      const dbSide: 'LONG' | 'SHORT' = dbTrade.pos_side
+        ? (String(dbTrade.pos_side).toUpperCase() === 'SHORT' ? 'SHORT' : 'LONG')
+        : (String(dbTrade.side || '').toUpperCase() === 'SELL' ? 'SHORT' : 'LONG');
+      const matchedXtPos = resolvedXtBySym.get(`${cleanDbSym}:${dbSide}`) || resolvedXtBySym.get(cleanDbSym);
+
+      const tradeTf = matchedXtPos?.timeframe || dbTrade.timeframe || cfg.timeframe || '5m';
       const tfMs = getTimeframeMs(tradeTf);
-      const openTimeMs = dbTrade.created_at ? new Date(dbTrade.created_at).getTime() : Date.now();
-      const candlesElapsed = Math.floor((Date.now() - openTimeMs) / tfMs);
+      const openTimeMs = matchedXtPos?.openTimeMs || (dbTrade.created_at ? new Date(dbTrade.created_at).getTime() : Date.now());
+      const candlesElapsed = matchedXtPos ? matchedXtPos.candlesElapsed : Math.floor((Date.now() - openTimeMs) / tfMs);
 
       if (openXtSymbolsSet.has(cleanDbSym)) {
         // Position is actively open (filled) on exchange!
-        // Always honor the strategy that opened this trade (fallback to current scanner strategy)
-        const isMlTrade =
-          dbTrade.strategy_name === 'strategy_4_ml_zigzag' ||
-          (!dbTrade.strategy_name && cfg.strategyId === 'strategy_4_ml_zigzag');
-        const maxTimeStopCandles = isMlTrade
-          ? (getActiveMlModel().timeStopCandles || 144)
-          : (cfg.timeStopCandles || 80);
+        const isMlTrade = matchedXtPos
+          ? matchedXtPos.isMlStrategy
+          : (dbTrade.strategy_name === 'strategy_4_ml_zigzag' || (!dbTrade.strategy_name && cfg.strategyId === 'strategy_4_ml_zigzag'));
+        const maxTimeStopCandles = matchedXtPos
+          ? matchedXtPos.maxTimeStopCandles
+          : (isMlTrade ? (getActiveMlModel().timeStopCandles || 144) : (cfg.timeStopCandles || 80));
+        const shouldCloseTimeStop = matchedXtPos
+          ? matchedXtPos.isTimeStopExpired
+          : ((isMlTrade || cfg.timeStopEnabled !== false) && candlesElapsed >= maxTimeStopCandles);
 
         // Check if Time-Stop condition is triggered for this position
-        if ((isMlTrade || cfg.timeStopEnabled !== false) && candlesElapsed >= maxTimeStopCandles) {
+        if (shouldCloseTimeStop) {
           addServerScannerLog(
             'trade',
             `⏰ فعال‌سازی خروج زمانی (Time-Stop) در تایم‌فریم ${tradeTf}: معامله ${dbTrade.symbol.toUpperCase()} به مدت ${candlesElapsed} کندل باز بوده است (سقف مجاز: ${maxTimeStopCandles} کندل). بستن خودکار پوزیشن در صرافی...`,
@@ -9591,18 +10075,16 @@ async function runServerScannerCycle(forceAllTimeframes: boolean = false) {
           );
 
           let closedOk = true;
-          if (cfg.exchange === 'xt' && cfg.isLiveExecution) {
+          if (cfg.exchange === 'xt') {
             try {
-              const resolvedPosSide: 'LONG' | 'SHORT' = dbTrade.pos_side
-                ? (String(dbTrade.pos_side).toUpperCase() === 'SHORT' ? 'SHORT' : 'LONG')
-                : (String(dbTrade.side || '').toUpperCase() === 'SELL' ? 'SHORT' : 'LONG');
               const closeRes = await closePositionOnExchange(
                 dbTrade.symbol,
-                resolvedPosSide,
-                parseFloat(dbTrade.amount || '0')
+                dbSide,
+                matchedXtPos ? Number(matchedXtPos.contractQty || dbTrade.amount || 0) : parseFloat(dbTrade.amount || '0'),
+                matchedXtPos?.profitId
               );
               closedOk = Boolean(closeRes?.success);
-              if (!closedOk) {
+              if (!closedOk && !closeRes?.inProgress) {
                 addServerScannerLog(
                   'warning',
                   `⚠️ بستن خودکار Time-Stop برای ${dbTrade.symbol.toUpperCase()} در صرافی ناموفق بود (${closeRes?.error || closeRes?.message || 'خطای ناشناخته'})؛ در دور بعد مجدداً تلاش می‌شود.`,
@@ -9683,8 +10165,8 @@ async function runServerScannerCycle(forceAllTimeframes: boolean = false) {
 
     // Also check any open positions on XT exchange that were NOT yet tracked in activeDbTrades
     // (e.g. after switching to a new server/database or transient DB write failure):
-    // recover true open timestamp from XT /order/list-history, auto-backfill into PostgreSQL, AND enforce Time-Stop!
-    const untrackedXtPositions = openXtPositions.filter((pos: any) => {
+    // recover true open timestamp from XT /order/list-history (including per-symbol fallback), auto-backfill into DB/disk, AND enforce Time-Stop!
+    const untrackedXtPositions = resolvedOpenXtList.filter((pos) => {
       const cleanSym = (pos.symbol || '').toLowerCase().replace(/[-_]/g, '');
       for (const tradesList of activeTradesByTf.values()) {
         if (tradesList.some((tr) => (tr.symbol || '').toLowerCase().replace(/[-_]/g, '') === cleanSym)) {
@@ -9694,67 +10176,24 @@ async function runServerScannerCycle(forceAllTimeframes: boolean = false) {
       return true;
     });
 
-    let xtRecentOrdersForUntracked: any[] = [];
-    if (untrackedXtPositions.length > 0 && cfg.exchange === 'xt') {
-      try {
-        const histOrdRes = await requestXtApi('GET', '/future/trade/v1/order/list-history', 'application/x-www-form-urlencoded', { limit: '150' });
-        if (Array.isArray(histOrdRes?.result?.items)) {
-          xtRecentOrdersForUntracked = histOrdRes.result.items;
-        }
-      } catch {}
-    }
-
     for (const pos of untrackedXtPositions) {
       const cleanSym = (pos.symbol || '').toLowerCase().replace(/[-_]/g, '');
       const posSide: 'LONG' | 'SHORT' = String(pos.positionSide || 'LONG').toUpperCase() === 'SHORT' ? 'SHORT' : 'LONG';
       const entryOrderSide = posSide === 'SHORT' ? 'SELL' : 'BUY';
-      const matchExec = serverScannerState.executionLogs?.find(
-        (ex: any) =>
-          ex.status !== 'FAILED' &&
-          (ex.symbol || '').toLowerCase().replace(/[-_]/g, '') === cleanSym &&
-          (!ex.posSide || String(ex.posSide).toUpperCase() === posSide)
-      );
-      const matchEntryOrd = xtRecentOrdersForUntracked.find(
-        (o: any) =>
-          (o.symbol || '').toLowerCase().replace(/[-_]/g, '') === cleanSym &&
-          String(o.positionSide || '').toUpperCase() === posSide &&
-          String(o.orderSide || '').toUpperCase() === entryOrderSide &&
-          String(o.state || '').toUpperCase() === 'FILLED'
-      );
-
-      const resolvedTf = matchExec?.timeframe || cfg.timeframe || '5m';
-      const tfMs = getTimeframeMs(resolvedTf);
-      const execTsRaw = matchExec?.timestamp || matchExec?.time;
-      const entryOrdTs = Number(matchEntryOrd?.createdTime || 0);
-      const fallbackItemTs = Number(pos.openTime || pos.ctime || pos.updatedTime || 0);
-      const recoveredOpenMs = execTsRaw && Number.isFinite(new Date(execTsRaw).getTime())
-        ? new Date(execTsRaw).getTime()
-        : (entryOrdTs > 0 ? entryOrdTs : (fallbackItemTs > 0 ? fallbackItemTs : Date.now()));
-
-      const entryP = parseFloat(pos.entryPrice || pos.openPrice || matchEntryOrd?.avgPrice || '0');
-      const slP = parseFloat(pos.triggerStopPrice || matchEntryOrd?.triggerStopPrice || matchExec?.stopLoss || '0') || null;
-      const tpP = parseFloat(pos.triggerProfitPrice || matchEntryOrd?.triggerProfitPrice || matchExec?.takeProfit || '0') || null;
-      const activeMlCheck = getActiveMlModel();
-      const mlTargetRRCheck = activeMlCheck.targetRR && activeMlCheck.targetRR > 0
-        ? activeMlCheck.targetRR
-        : (activeMlCheck.slAtrMult > 0 && activeMlCheck.tpAtrMult > 0 ? activeMlCheck.tpAtrMult / activeMlCheck.slAtrMult : 1.5);
-      const posRRCheck = (entryP > 0 && slP && tpP && Math.abs(entryP - slP) > 0)
-        ? Math.abs(tpP - entryP) / Math.abs(entryP - slP)
-        : 0;
-      const posSlPctCheck = (entryP > 0 && slP) ? (Math.abs(entryP - slP) / entryP) * 100 : 0;
-      const isUntrackedMl =
-        matchExec?.strategyName === 'strategy_4_ml_zigzag' ||
-        cfg.strategyId === 'strategy_4_ml_zigzag' ||
-        (posRRCheck > 0 && Math.abs(posRRCheck - mlTargetRRCheck) <= 0.12 && posSlPctCheck >= Math.max(2.0, (activeMlCheck.minSlPct ?? 3.0) - 0.6));
-      const resolvedStratName = matchExec?.strategyName || (isUntrackedMl ? 'strategy_4_ml_zigzag' : (cfg.strategyId || 'strategy_2_next_pivot'));
-      const maxTsCandles = isUntrackedMl ? (activeMlCheck.timeStopCandles || 144) : (cfg.timeStopCandles || 80);
-      const candlesElapsed = Math.max(0, Math.floor((Date.now() - recoveredOpenMs) / tfMs));
+      const resolvedTf = pos.timeframe || cfg.timeframe || '5m';
+      const recoveredOpenMs = Number(pos.openTimeMs || Date.now());
+      const entryP = Number(pos.entryPrice || 0);
+      const slP = pos.triggerStopPrice ? Number(pos.triggerStopPrice) : null;
+      const tpP = pos.triggerProfitPrice ? Number(pos.triggerProfitPrice) : null;
+      const resolvedStratName = pos.strategyName || (cfg.strategyId || 'strategy_2_next_pivot');
+      const maxTsCandles = pos.maxTimeStopCandles || 80;
+      const candlesElapsed = Number(pos.candlesElapsed || 0);
 
       const syntheticId = `xt_sync_${cleanSym}_${posSide}_${recoveredOpenMs}`;
-      const posQty = parsePositiveNum(pos.positionSize, pos.holdAmount, pos.availableCloseSize, pos.amount);
+      const posQty = parsePositiveNum(pos.availableCloseSize, pos.positionSize, pos.holdAmount, pos.contractQty, pos.amount);
 
-      // Enforce Time-Stop on untracked/migrated open XT positions too!
-      if ((isUntrackedMl || cfg.timeStopEnabled !== false) && entryOrdTs > 0 && candlesElapsed >= maxTsCandles) {
+      // Enforce Time-Stop on untracked/migrated open XT positions cleanly (not gated on entryOrdTs or isLiveExecution!)
+      if (pos.isTimeStopExpired) {
         addServerScannerLog(
           'trade',
           `⏰ فعال‌سازی خروج زمانی (Time-Stop بازیابی‌شده از صرافی) در تایم‌فریم ${resolvedTf}: پوزیشن ${String(pos.symbol).toUpperCase()} (${posSide}) به مدت ${candlesElapsed} کندل باز بوده (سقف: ${maxTsCandles}). بستن خودکار در صرافی...`,
@@ -9762,11 +10201,11 @@ async function runServerScannerCycle(forceAllTimeframes: boolean = false) {
           resolvedTf
         );
         let closedOk = true;
-        if (cfg.exchange === 'xt' && cfg.isLiveExecution) {
+        if (cfg.exchange === 'xt') {
           try {
             const closeRes = await closePositionOnExchange(pos.symbol, posSide, posQty, pos.profitId);
             closedOk = Boolean(closeRes?.success);
-            if (!closedOk) {
+            if (!closedOk && !closeRes?.inProgress) {
               addServerScannerLog(
                 'warning',
                 `⚠️ بستن خودکار Time-Stop برای ${String(pos.symbol).toUpperCase()} ناموفق بود (${closeRes?.error || closeRes?.message || 'خطای ناشناخته'}).`,
@@ -9792,11 +10231,11 @@ async function runServerScannerCycle(forceAllTimeframes: boolean = false) {
         }
       }
 
-      // Auto-backfill this open XT position into PostgreSQL live_trades so future cycles & UI track it cleanly
+      // Auto-backfill this open XT position into live_trades (PG or local fallback) so future cycles & UI track it cleanly
       try {
         await recordLiveTradeInDb({
           id: syntheticId,
-          orderId: matchEntryOrd?.orderId ? String(matchEntryOrd.orderId) : null,
+          orderId: pos._entryOrderId || null,
           userId: cfg.userId || 'amir',
           exchange: cfg.exchange || 'xt',
           symbol: toXtSymbol(pos.symbol),
@@ -9808,7 +10247,7 @@ async function runServerScannerCycle(forceAllTimeframes: boolean = false) {
           status: 'ACTIVE',
           stopLoss: slP,
           takeProfit: tpP,
-          riskReward: posRRCheck > 0 ? parseFloat(posRRCheck.toFixed(2)) : null,
+          riskReward: pos._posRR > 0 ? parseFloat(Number(pos._posRR).toFixed(2)) : null,
           strategyName: resolvedStratName,
           createdAt: recoveredOpenMs,
         });
@@ -10049,6 +10488,7 @@ async function runServerScannerCycle(forceAllTimeframes: boolean = false) {
                     exchange: cfg.exchange === 'binance' ? 'binance' : 'xt',
                     xtContractSize: symXtMeta?.contractSize,
                     xtMinNotional: symXtMeta?.minNotional,
+                    xtMaxLeverage: symXtMeta?.maxLeverage,
                     maxCandlesToEnter: cfg.maxCandlesToEnter ?? 35,
                     noConcurrentPositions: false, // Per-timeframe & global isolation enforced by cycle & database reconciliation
                     maxPositionToRiskRatio: cfg.maxPositionToRiskRatio ?? 300,
@@ -10430,6 +10870,20 @@ async function runServerScannerCycle(forceAllTimeframes: boolean = false) {
             }
             if (validTriggerProfitPrice) orderPayload.triggerProfitPrice = validTriggerProfitPrice;
 
+            const activeMlAtOrder = cfg.strategyId === 'strategy_4_ml_zigzag' ? getActiveMlModel() : null;
+            const mlSnapshot = activeMlAtOrder
+              ? {
+                  modelId: activeMlAtOrder.id,
+                  modelName: activeMlAtOrder.name,
+                  version: activeMlAtOrder.version,
+                  timeStopCandles: activeMlAtOrder.timeStopCandles || 144,
+                  beTriggerR: activeMlAtOrder.beTriggerR ?? 0,
+                  beLockR: activeMlAtOrder.beLockR ?? 0,
+                  targetRR,
+                  minSlPct: activeMlAtOrder.minSlPct ?? 3.0,
+                }
+              : null;
+
             const execRecord: any = {
               id: `exec_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
               timestamp: Date.now(),
@@ -10438,6 +10892,7 @@ async function runServerScannerCycle(forceAllTimeframes: boolean = false) {
               symbol: xtSymbol,
               timeframe: currentTf,
               strategyName: cfg.strategyId,
+              mlSnapshot,
               side: chosen.side,
               posSide: chosen.posSide,
               orderType: orderPayload.orderType,
@@ -10584,7 +11039,7 @@ async function runServerScannerCycle(forceAllTimeframes: boolean = false) {
                   takeProfit: recordedTakeProfit,
                   riskReward: targetRR,
                   strategyName: cfg.strategyId,
-                  payloadJson: JSON.stringify(orderPayload),
+                  payloadJson: JSON.stringify(mlSnapshot ? { ...orderPayload, _mlMeta: mlSnapshot } : orderPayload),
                   responseJson: JSON.stringify(orderRes),
                 });
 
@@ -11409,7 +11864,7 @@ app.get('/api/ml/active-model', async (_req, res) => {
     const activeModel = getActiveMlModel();
     const savedMap = new Map<string, any>();
     const datasetsMap = new Map<string, any>();
-    const activeScanId = serverBacktestState.datasetId || '';
+    const activeScanId = serverBacktestState.datasetId || loadLastBacktestSnapshot()?.datasetId || '';
 
     try {
       const initRes = await ensureDatabaseInitialized();
@@ -11434,8 +11889,8 @@ app.get('/api/ml/active-model', async (_req, res) => {
         }
 
         const dRes = await pool.query(
-          `SELECT cd.id, cd.name, cd.exchange, cd.timeframe, cd.symbol_count, cd.total_candles, cd.created_at, cd.updated_at,
-                  (SELECT COUNT(*)::int FROM candle_chunks cc WHERE cc.dataset_id = cd.id) AS chunk_count
+          `SELECT cd.id, cd.name, cd.exchange, cd.timeframe, cd.start_time, cd.end_time, cd.symbol_count, cd.total_candles, cd.created_at, cd.updated_at,
+                  (SELECT COUNT(DISTINCT chunk_index)::int FROM candle_chunks cc WHERE cc.dataset_id = cd.id) AS chunk_count
            FROM candle_datasets cd
            WHERE EXISTS (SELECT 1 FROM candle_chunks cc WHERE cc.dataset_id = cd.id)
            ORDER BY (CASE WHEN cd.id = $1 THEN 0 WHEN cd.exchange = 'xt' AND cd.timeframe = '5m' THEN 1 ELSE 2 END),
@@ -11445,7 +11900,10 @@ app.get('/api/ml/active-model', async (_req, res) => {
           [activeScanId]
         );
         for (const row of dRes.rows) {
-          datasetsMap.set(row.id, { ...row, source: 'postgres' });
+          const st = Number(row.start_time || 0);
+          const en = Number(row.end_time || 0);
+          const days = st > 0 && en > st ? Math.max(1, Math.round((en - st) / (24 * 60 * 60 * 1000))) : null;
+          datasetsMap.set(row.id, { ...row, days, source: 'postgres' });
         }
       }
     } catch (dbErr: any) {
@@ -11481,14 +11939,20 @@ app.get('/api/ml/active-model', async (_req, res) => {
       });
     }
 
-    // Merge local disk datasets (/tmp/candle_chunks) so 1-month & HTF backtests ALWAYS appear even when PG is offline
+    // Merge persistent local disk datasets (data/candle_chunks) so backtests ALWAYS appear across browsers even when PG is offline
     for (const ld of listLocalDatasets()) {
       if (!datasetsMap.has(ld.id) && Number(ld.total_candles || 0) > 0) {
+        const st = Number(ld.start_time || 0);
+        const en = Number(ld.end_time || 0);
+        const days = st > 0 && en > st ? Math.max(1, Math.round((en - st) / (24 * 60 * 60 * 1000))) : null;
         datasetsMap.set(ld.id, {
           id: ld.id,
           name: ld.name,
           exchange: ld.exchange || 'xt',
           timeframe: ld.timeframe || '5m',
+          start_time: ld.start_time || '0',
+          end_time: ld.end_time || '0',
+          days,
           symbol_count: Number(ld.symbol_count || 0),
           total_candles: Number(ld.total_candles || 0),
           chunk_count: Number(ld.chunk_count || 1),
@@ -11593,6 +12057,12 @@ app.post('/api/ml/activate-model', async (req, res) => {
         } catch {}
       }
       setActiveMlModel(PRETRAINED_XT_5M_ML_MODEL);
+      if (serverScannerState.config.strategyId === 'strategy_4_ml_zigzag') {
+        addServerScannerLog(
+          'info',
+          `🧠 مدل فعال استراتژی ۴ در ترید زنده بروزرسانی شد: ${PRETRAINED_XT_5M_ML_MODEL.name} (v${PRETRAINED_XT_5M_ML_MODEL.version} • ${PRETRAINED_XT_5M_ML_MODEL.timeframe})`
+        );
+      }
       return res.json({ success: true, activeModel: PRETRAINED_XT_5M_ML_MODEL });
     }
 
@@ -11621,6 +12091,12 @@ app.post('/api/ml/activate-model', async (req, res) => {
 
     upsertLocalMlModel(parsed, true);
     setActiveMlModel(parsed);
+    if (serverScannerState.config.strategyId === 'strategy_4_ml_zigzag') {
+      addServerScannerLog(
+        'info',
+        `🧠 مدل فعال استراتژی ۴ در ترید زنده بروزرسانی شد: ${parsed.name} (v${parsed.version} • ${parsed.timeframe || '5m'})`
+      );
+    }
     res.json({ success: true, activeModel: parsed });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err?.message || 'خطا در فعال‌سازی مدل' });
@@ -11753,7 +12229,7 @@ app.post('/api/ml/train-start', async (req, res) => {
           }
           const idxRes = await withDbRetry(() =>
             pool.query(
-              `SELECT chunk_index FROM candle_chunks WHERE dataset_id = $1 ORDER BY chunk_index ASC`,
+              `SELECT DISTINCT chunk_index FROM candle_chunks WHERE dataset_id = $1 ORDER BY chunk_index ASC`,
               [datasetId]
             )
           );
@@ -11779,6 +12255,7 @@ app.post('/api/ml/train-start', async (req, res) => {
         await getXtSymbolsOpenApiMap();
       }
       const samples: MlTrainingSample[] = [];
+      const seenSymbols = new Set<string>();
       const MAX_SAMPLES = 120000;
 
       const processSymbolItems = async (items: any[]) => {
@@ -11786,19 +12263,35 @@ app.post('/api/ml/train-start', async (req, res) => {
           if (mlTrainingState.shouldStop) break;
           const item = items[idx];
           items[idx] = null;
-          mlTrainingState.symbolsProcessed++;
           if (!Array.isArray(item?.tuples) || item.tuples.length < 110) continue;
-          const symName = String(item.symbol || '');
+          const symName = String(item.symbol || '').trim();
+          if (!symName) continue;
+          const symKey = symName.toUpperCase().replace(/[^A-Z0-9]/g, '');
+          if (seenSymbols.has(symKey)) continue;
           if (exchange === 'xt' && isXtNonCryptoOrExcludedSymbol(symName)) continue;
-          const candles = item.tuples.map((t: number[]) => ({
-            time: t[0],
-            open: t[1],
-            high: t[2],
-            low: t[3],
-            close: t[4],
-            volume: t[5],
-          }));
+          seenSymbols.add(symKey);
+
+          const rawCandles = item.tuples
+            .map((t: number[]) => ({
+              time: Number(t[0]),
+              open: Number(t[1]),
+              high: Number(t[2]),
+              low: Number(t[3]),
+              close: Number(t[4]),
+              volume: Number(t[5]),
+            }))
+            .filter((c: any) => Number.isFinite(c.time) && Number.isFinite(c.close) && c.close > 0);
           item.tuples = [];
+          rawCandles.sort((a: any, b: any) => a.time - b.time);
+          const candles: any[] = [];
+          for (let ci = 0; ci < rawCandles.length; ci++) {
+            if (ci === 0 || rawCandles[ci].time !== rawCandles[ci - 1].time) {
+              candles.push(rawCandles[ci]);
+            }
+          }
+          if (candles.length < 110) continue;
+          mlTrainingState.symbolsProcessed++;
+
           // Adaptive tail exclusion ensures 1-month 1h/4h datasets never zero out events while preventing label truncation on 5m
           const excludeTail = Math.min(Math.floor(candles.length * 0.18), Math.min(225, timeStopCandles + 5));
           const evs = extractCausalZigZagEvents(candles, zigzagParams, minAtrPct, undefined, excludeTail, minStretchPct, timeframe);
@@ -11908,7 +12401,7 @@ app.post('/api/ml/train-start', async (req, res) => {
               const chunkRow = await withDbRetry(
                 () =>
                   pool.query(
-                    `SELECT items_json FROM candle_chunks WHERE dataset_id = $1 AND chunk_index = $2 LIMIT 1`,
+                    `SELECT items_json FROM candle_chunks WHERE dataset_id = $1 AND chunk_index = $2 ORDER BY id DESC LIMIT 1`,
                     [datasetId, chunkIdx]
                   ),
                 2,
@@ -12021,6 +12514,12 @@ app.post('/api/ml/train-start', async (req, res) => {
 
       if (activateAfterTrain) {
         setActiveMlModel(trained);
+        if (serverScannerState.config.strategyId === 'strategy_4_ml_zigzag') {
+          addServerScannerLog(
+            'info',
+            `🧠 مدل جدید استراتژی ۴ پس از آموزش فعال شد: ${trained.name} (v${trained.version} • ${trained.timeframe || '5m'})`
+          );
+        }
       }
 
       mlTrainingState.lastTrainedModelId = trained.id;
@@ -12097,6 +12596,11 @@ async function startServer() {
       })
       .catch((dbErr: any) => {
         console.warn(`[PostgreSQL] ⚠️ Database startup warning:`, dbErr.message);
+      })
+      .finally(() => {
+        setTimeout(() => {
+          void runXtTimeStopGuardian('startup');
+        }, 4000);
       });
   });
 }

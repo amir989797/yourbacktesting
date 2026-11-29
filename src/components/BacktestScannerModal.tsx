@@ -35,6 +35,7 @@ import {
   Loader2,
   Coins,
   Brain,
+  History,
 } from 'lucide-react';
 import { CryptoPair, CandleData, Timeframe, ZigZagSettings, ExchangeType, isXtExcludedSymbol } from '../types/crypto';
 import { StrategyConfig, StrategyTrade } from '../types/strategy';
@@ -486,6 +487,135 @@ export const BacktestScannerModal: React.FC<BacktestScannerModalProps> = ({
       datasetId: null,
     });
   };
+
+  // وضعیت و بازیابی آخرین بک‌تست انجام‌شده در سرور (قابل مشاهده و بازگردانی در تمام مرورگرها)
+  const [lastBacktestSummary, setLastBacktestSummary] = useState<{
+    datasetId: string;
+    exchange: ExchangeType;
+    timeframe: Timeframe;
+    startTime: number | null;
+    endTime: number | null;
+    daysSpan: number | null;
+    estimatedCandles: number;
+    strategyId: string;
+    symbolCount: number;
+    totalCandles: number;
+    dataSizeFormatted: string;
+    lastRunAt: string | null;
+    resultsCount: number;
+    allTradesCount: number;
+    source?: string;
+  } | null>(null);
+  const [isLoadingLastBacktest, setIsLoadingLastBacktest] = useState<boolean>(false);
+  const hasAutoHydratedLastBacktestRef = useRef<boolean>(false);
+
+  const fetchLastBacktestSummary = useCallback(async () => {
+    try {
+      const res = await fetch('/api/backtest/last?includeTrades=false');
+      if (!res.ok) return null;
+      const data = await res.json();
+      if (data?.success && data.exists && data.backtest) {
+        setLastBacktestSummary(data.backtest);
+        return data.backtest;
+      }
+      setLastBacktestSummary(null);
+      return null;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const handleLoadLastBacktest = useCallback(async (silent: boolean = false) => {
+    setIsLoadingLastBacktest(true);
+    try {
+      const res = await fetch('/api/backtest/last?includeTrades=true');
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      if (!data?.success || !data.exists || !data.backtest) {
+        if (!silent) {
+          showToast('⚠️ هنوز هیچ بک‌تست ذخیره‌شده‌ای روی سرور وجود ندارد.');
+        }
+        return false;
+      }
+      const bt = data.backtest;
+      setLastBacktestSummary(bt);
+
+      const nextExchange: ExchangeType = bt.exchange === 'binance' ? 'binance' : 'xt';
+      const nextTf: Timeframe = (bt.timeframe || '5m') as Timeframe;
+      const nextStart = Number(bt.startTime || 0) || (Date.now() - 30 * 24 * 60 * 60 * 1000);
+      const nextEnd = Number(bt.endTime || 0) || Date.now();
+      const nextDays = bt.daysSpan || Math.max(1, Math.round((nextEnd - nextStart) / (24 * 60 * 60 * 1000)));
+      const nextLabel = `آخرین بک‌تست (${nextDays} روزه: ${new Date(nextStart).toLocaleDateString('fa-IR')} تا ${new Date(nextEnd).toLocaleDateString('fa-IR')})`;
+      const nextEstCandles = Number(bt.estimatedCandles) || 8640;
+
+      setSelectedExchange(nextExchange);
+      onSelectExchange?.(nextExchange);
+      setTimeframe(nextTf);
+      setTimeRangeStartMs(nextStart);
+      setTimeRangeEndMs(nextEnd);
+      setTimeRangeLabel(nextLabel);
+      setEstimatedCandles(nextEstCandles);
+      setCandleHistoryLimit(Math.max(50, nextEstCandles));
+      setActiveSessionDatasetId(bt.datasetId || null);
+
+      const cleanSymbols: string[] = Array.isArray(bt.symbols)
+        ? bt.symbols.filter((s: string) => s && !isXtExcludedSymbol(s))
+        : [];
+      if (cleanSymbols.length > 0) {
+        setSelectedAllowedSymbols(cleanSymbols);
+      }
+
+      if (bt.strategyId) {
+        setSelectedStrategyId(bt.strategyId);
+      }
+      if (Array.isArray(bt.results) && bt.results.length > 0) {
+        setResults(bt.results);
+      }
+      if (Array.isArray(bt.allTrades) && bt.allTrades.length > 0) {
+        setAllCollectedTrades(bt.allTrades);
+      }
+      if (Array.isArray(bt.skippedSymbols)) {
+        setSkippedSymbols(bt.skippedSymbols);
+      }
+      if (Number(bt.symbolCount) > 0) {
+        setCachedCount(Number(bt.symbolCount));
+      }
+
+      try {
+        localStorage.setItem('backtest_time_range_start_ms', String(nextStart));
+        localStorage.setItem('backtest_time_range_end_ms', String(nextEnd));
+        localStorage.setItem('backtest_time_range_label', nextLabel);
+        localStorage.setItem('backtest_estimated_candles', String(nextEstCandles));
+        if (cleanSymbols.length > 0) {
+          localStorage.setItem('backtest_selected_allowed_symbols', JSON.stringify(cleanSymbols));
+          localStorage.setItem(`backtest_selected_allowed_symbols_${nextExchange}`, JSON.stringify(cleanSymbols));
+        }
+      } catch {}
+
+      await checkCurrentRangeStatusRef.current?.({
+        exchange: nextExchange,
+        timeframe: nextTf,
+        startTime: nextStart,
+        endTime: nextEnd,
+        datasetId: bt.datasetId || null,
+        symbols: cleanSymbols.length > 0 ? cleanSymbols : undefined,
+      });
+
+      if (!silent) {
+        showToast(
+          `✅ آخرین بک‌تست (${nextExchange.toUpperCase()} ${nextTf} • ${bt.symbolCount || cleanSymbols.length} ارز • ${nextDays} روزه) بارگذاری شد.`
+        );
+      }
+      return true;
+    } catch (err: any) {
+      if (!silent) {
+        showToast(`❌ خطا در بارگذاری آخرین بک‌تست: ${err?.message || ''}`);
+      }
+      return false;
+    } finally {
+      setIsLoadingLastBacktest(false);
+    }
+  }, [onSelectExchange]);
 
   useEffect(() => {
     getCloudSqlStatus().then((st) => setCloudSqlStatus(st)).catch(() => {});
@@ -1296,6 +1426,33 @@ export const BacktestScannerModal: React.FC<BacktestScannerModalProps> = ({
   useEffect(() => {
     isScanningRef.current = isScanning;
   }, [isScanning]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    let cancelled = false;
+    (async () => {
+      const summary = await fetchLastBacktestSummary();
+      if (cancelled || !summary || hasAutoHydratedLastBacktestRef.current) return;
+      let hasLocalRange = false;
+      try {
+        hasLocalRange = Boolean(localStorage.getItem('backtest_time_range_start_ms'));
+      } catch {}
+      // در مرورگر جدید (که هنوز بازه یا نتیجه محلی ندارد)، آخرین بک‌تست سرور را خودکار بارگذاری کن
+      if (!hasLocalRange && results.length === 0) {
+        hasAutoHydratedLastBacktestRef.current = true;
+        await handleLoadLastBacktest(true);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, fetchLastBacktestSummary, handleLoadLastBacktest]);
+
+  useEffect(() => {
+    if (isOpen && !isScanning && results.length > 0) {
+      fetchLastBacktestSummary();
+    }
+  }, [isOpen, isScanning, results.length, fetchLastBacktestSummary]);
 
   // پایش بی‌وقفه و همگام وضعیت اسکن در پس‌زمینه سرور (حفظ وضعیت در صورت ریلود یا بستن تب)
   useEffect(() => {
@@ -4221,8 +4378,33 @@ export const BacktestScannerModal: React.FC<BacktestScannerModalProps> = ({
               </button>
             </div>
 
-            {/* Cloud Database Actions: Configs & Candles (Separated) */}
+            {/* Cloud Database Actions: Last Backtest, Configs & Candles */}
             <div className="flex items-center gap-1.5 flex-wrap">
+              {/* ۰. بارگذاری آخرین بک‌تست انجام‌شده در سرور (قابل دسترسی از همه مرورگرها) */}
+              <button
+                type="button"
+                onClick={() => handleLoadLastBacktest(false)}
+                disabled={isLoadingLastBacktest || !lastBacktestSummary}
+                className="px-2.5 py-1.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/45 text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 shadow-sm hover:scale-[1.02] active:scale-[0.98] disabled:opacity-45 disabled:cursor-not-allowed"
+                title={
+                  lastBacktestSummary
+                    ? `تنظیم خودکار صرافی (${lastBacktestSummary.exchange.toUpperCase()})، تایم‌فریم (${lastBacktestSummary.timeframe})، بازه زمانی (${lastBacktestSummary.daysSpan || '?'} روزه) و ${lastBacktestSummary.symbolCount} ارز روی آخرین بک‌تست انجام‌شده`
+                    : 'هنوز بک‌تست تکمیل‌شده‌ای در سرور ثبت نشده است'
+                }
+              >
+                {isLoadingLastBacktest ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-300" />
+                ) : (
+                  <History className="w-3.5 h-3.5 text-emerald-400" />
+                )}
+                <span>آخرین بک‌تست انجام‌شده</span>
+                {lastBacktestSummary && (
+                  <span className="hidden md:inline text-[10px] font-mono bg-emerald-950/80 border border-emerald-500/35 px-1.5 py-0.5 rounded text-emerald-200" dir="ltr">
+                    {lastBacktestSummary.exchange.toUpperCase()} {lastBacktestSummary.timeframe} · {lastBacktestSummary.symbolCount}
+                  </span>
+                )}
+              </button>
+
               {/* ۱. کانفیگ پارامترهای تست */}
               <button
                 type="button"
@@ -4618,8 +4800,11 @@ export const BacktestScannerModal: React.FC<BacktestScannerModalProps> = ({
               refreshTrigger={`${isScanning}-${results.length}-${allCollectedTrades.length}`}
               onApplyMlStrategyToScanner={(model: ZigZagMlModel) => {
                 setActiveMlModel(model);
+                try {
+                  window.dispatchEvent(new CustomEvent('ml-active-model-updated', { detail: model }));
+                } catch {}
                 setSelectedStrategyId('strategy_4_ml_zigzag');
-                setSelectedExchange('xt');
+                setSelectedExchange((model.exchange === 'binance' ? 'binance' : 'xt') as ExchangeType);
                 setTimeframe((model.timeframe as Timeframe) || '5m');
                 setOptAtrPeriod(model.zigzagParams.atrPeriod);
                 setOptMinCandles(model.zigzagParams.minCandles);
@@ -4639,7 +4824,7 @@ export const BacktestScannerModal: React.FC<BacktestScannerModalProps> = ({
                 setOptTimeStopCandles(model.timeStopCandles);
                 setOptMinAtrPercent(model.minAtrPct);
                 setActiveTab('scanner');
-                showToast(`مدل «${model.name}» روی استراتژی ۴ (XT.COM ${model.timeframe}) اعمال شد.`);
+                showToast(`مدل «${model.name}» روی استراتژی ۴ (${(model.exchange || 'xt').toUpperCase()} ${model.timeframe}) اعمال شد و با ترید زنده همگام گردید.`);
               }}
             />
           </div>

@@ -2,6 +2,8 @@ import 'dotenv/config';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { Pool } from 'pg';
 import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
 import * as schema from './schema.ts';
 
 export function hashPassword(password: string, salt: string): string {
@@ -541,9 +543,62 @@ export async function testDatabaseConnection() {
   }
 }
 
-/**
- * Inserts or updates a live trade in PostgreSQL database
- */
+const LIVE_TRADES_FALLBACK_PATH = path.resolve(process.cwd(), 'data', 'live-trades.json');
+
+function readLocalLiveTradesFallback(): any[] {
+  try {
+    if (!fs.existsSync(LIVE_TRADES_FALLBACK_PATH)) return [];
+    const raw = fs.readFileSync(LIVE_TRADES_FALLBACK_PATH, 'utf-8');
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeLocalLiveTradesFallback(rows: any[]) {
+  try {
+    const dir = path.dirname(LIVE_TRADES_FALLBACK_PATH);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(LIVE_TRADES_FALLBACK_PATH, JSON.stringify(rows.slice(0, 500), null, 2), 'utf-8');
+  } catch (err: any) {
+    console.warn('[LocalLiveTradesFallback] Write warning:', err.message);
+  }
+}
+
+function upsertLocalLiveTradeFallback(trade: any, validCreatedAt: Date, effectiveRR: number | null) {
+  const rows = readLocalLiveTradesFallback();
+  const nextRow = {
+    id: trade.id,
+    order_id: trade.orderId || null,
+    user_id: trade.userId || 'default',
+    exchange: trade.exchange || 'xt',
+    symbol: String(trade.symbol || '').toLowerCase(),
+    timeframe: trade.timeframe || '5m',
+    side: trade.side,
+    pos_side: trade.posSide,
+    price: trade.price,
+    amount: trade.amount,
+    status: trade.status,
+    stop_loss: trade.stopLoss || null,
+    take_profit: trade.takeProfit || null,
+    risk_reward: effectiveRR,
+    realized_pnl: trade.realizedPnl || 0,
+    strategy_name: trade.strategyName || null,
+    payload_json: trade.payloadJson || null,
+    response_json: trade.responseJson || null,
+    error_message: trade.errorMessage || null,
+    created_at: validCreatedAt.toISOString(),
+  };
+  const idx = rows.findIndex((r: any) => r.id === trade.id);
+  if (idx >= 0) {
+    rows[idx] = { ...rows[idx], ...nextRow, created_at: rows[idx].created_at || nextRow.created_at };
+  } else {
+    rows.unshift(nextRow);
+  }
+  writeLocalLiveTradesFallback(rows);
+}
+
 export async function recordLiveTradeInDb(trade: {
   id: string;
   orderId?: string | null;
@@ -566,16 +621,20 @@ export async function recordLiveTradeInDb(trade: {
   errorMessage?: string | null;
   createdAt?: Date | number | string | null;
 }) {
+  const slDist = (trade.price && trade.stopLoss) ? Math.abs(trade.price - trade.stopLoss) : 0;
+  const tpDist = (trade.price && trade.takeProfit) ? Math.abs(trade.takeProfit - trade.price) : 0;
+  const effectiveRR = trade.riskReward || (slDist > 0 ? parseFloat((tpDist / slDist).toFixed(2)) : null);
+  const createdAtDate = trade.createdAt ? new Date(trade.createdAt) : new Date();
+  const validCreatedAt = Number.isFinite(createdAtDate.getTime()) ? createdAtDate : new Date();
+
   const initRes = await ensureDatabaseInitialized();
-  if (!initRes.success) return;
+  if (!initRes.success) {
+    upsertLocalLiveTradeFallback(trade, validCreatedAt, effectiveRR);
+    return;
+  }
   let client: any = null;
   try {
     client = await pool.connect();
-    const slDist = (trade.price && trade.stopLoss) ? Math.abs(trade.price - trade.stopLoss) : 0;
-    const tpDist = (trade.price && trade.takeProfit) ? Math.abs(trade.takeProfit - trade.price) : 0;
-    const effectiveRR = trade.riskReward || (slDist > 0 ? parseFloat((tpDist / slDist).toFixed(2)) : null);
-    const createdAtDate = trade.createdAt ? new Date(trade.createdAt) : new Date();
-    const validCreatedAt = Number.isFinite(createdAtDate.getTime()) ? createdAtDate : new Date();
 
     await client.query(
       `INSERT INTO live_trades (
@@ -617,17 +676,22 @@ export async function recordLiveTradeInDb(trade: {
     );
   } catch (err: any) {
     console.warn('[PostgreSQL] Warning in recordLiveTradeInDb:', err.message);
+    upsertLocalLiveTradeFallback(trade, validCreatedAt, effectiveRR);
   } finally {
     client?.release();
   }
 }
 
 /**
- * Returns all currently ACTIVE trades from PostgreSQL
+ * Returns all currently ACTIVE trades from PostgreSQL (or local disk fallback)
  */
 export async function getActiveLiveTradesFromDb(): Promise<any[]> {
   const initRes = await ensureDatabaseInitialized();
-  if (!initRes.success) return [];
+  if (!initRes.success) {
+    return readLocalLiveTradesFallback()
+      .filter((r: any) => r.status === 'ACTIVE')
+      .sort((a: any, b: any) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime());
+  }
   let client: any = null;
   try {
     client = await pool.connect();
@@ -637,7 +701,9 @@ export async function getActiveLiveTradesFromDb(): Promise<any[]> {
     return res.rows || [];
   } catch (err: any) {
     console.warn('[PostgreSQL] Warning in getActiveLiveTradesFromDb:', err.message);
-    return [];
+    return readLocalLiveTradesFallback()
+      .filter((r: any) => r.status === 'ACTIVE')
+      .sort((a: any, b: any) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime());
   } finally {
     client?.release();
   }
@@ -648,6 +714,20 @@ export async function getActiveLiveTradesFromDb(): Promise<any[]> {
  */
 export async function markLiveTradesClosedInDb(tradeIds: string[]) {
   if (!tradeIds || tradeIds.length === 0) return;
+  const idSet = new Set(tradeIds);
+  const localRows = readLocalLiveTradesFallback();
+  if (localRows.length > 0) {
+    let changed = false;
+    const updated = localRows.map((r: any) => {
+      if (idSet.has(r.id) && r.status !== 'CLOSED') {
+        changed = true;
+        return { ...r, status: 'CLOSED' };
+      }
+      return r;
+    });
+    if (changed) writeLocalLiveTradesFallback(updated);
+  }
+
   const initRes = await ensureDatabaseInitialized();
   if (!initRes.success) return;
   let client: any = null;
@@ -665,11 +745,15 @@ export async function markLiveTradesClosedInDb(tradeIds: string[]) {
 }
 
 /**
- * Returns recent live trades from PostgreSQL
+ * Returns recent live trades from PostgreSQL (or local disk fallback)
  */
 export async function getAllLiveTradesFromDb(limit: number = 50): Promise<any[]> {
   const initRes = await ensureDatabaseInitialized();
-  if (!initRes.success) return [];
+  if (!initRes.success) {
+    return readLocalLiveTradesFallback()
+      .sort((a: any, b: any) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime())
+      .slice(0, limit);
+  }
   let client: any = null;
   try {
     client = await pool.connect();
@@ -680,7 +764,9 @@ export async function getAllLiveTradesFromDb(limit: number = 50): Promise<any[]>
     return res.rows || [];
   } catch (err: any) {
     console.warn('[PostgreSQL] Warning in getAllLiveTradesFromDb:', err.message);
-    return [];
+    return readLocalLiveTradesFallback()
+      .sort((a: any, b: any) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime())
+      .slice(0, limit);
   } finally {
     client?.release();
   }

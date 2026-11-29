@@ -57,6 +57,7 @@ export interface ServerStrategyConfig {
   exitCommissionPercent?: number;
   xtContractSize?: number;
   xtMinNotional?: number;
+  xtMaxLeverage?: number;
   slSlippagePercent?: number;
   timeStopEnabled?: boolean;
   timeStopCandles?: number;
@@ -268,6 +269,11 @@ export function evaluateSymbolForLiveSignal(params: {
     disableCapitalCompounding: true,
     symbol,
     timeframe: config.timeframe,
+    onBlockedTrade: (info) => {
+      if (info.candleIdx === candles.length - 1) {
+        onReject?.(info.reason, info.detail);
+      }
+    },
   };
 
   // Run Strategy 1, Strategy 2, Strategy 3, or Strategy 4 (ML ZigZag) Backtest Engine on closed candles
@@ -385,7 +391,10 @@ export function evaluateSymbolForLiveSignal(params: {
     return null;
   }
 
-  const maxLev = getMaxLeverageForSymbol(symbol);
+  const maxLev =
+    config.xtMaxLeverage && config.xtMaxLeverage > 0
+      ? config.xtMaxLeverage
+      : getMaxLeverageForSymbol(symbol);
   const riskBudgetUsdt = config.riskMode === 'fixed' && config.riskAmountFixed && config.riskAmountFixed > 0
     ? config.riskAmountFixed
     : availableBalance * ((config.riskPercent || 1) / 100);
