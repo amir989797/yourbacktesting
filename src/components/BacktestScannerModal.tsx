@@ -51,25 +51,15 @@ import { runStrategy1Backtest, runStrategy2Backtest, runStrategy3Backtest, runSt
 import { setActiveMlModel, type ZigZagMlModel } from '../utils/zigzagMlEngine';
 import { MlStrategyTab } from './backtest/MlStrategyTab';
 import {
-  saveTestConfigToFirestore,
-  loadTestConfigsFromFirestore,
-  deleteTestConfigFromFirestore,
+  saveTestConfig,
+  loadTestConfigs,
+  deleteTestConfig,
   TestParameterConfigRecord,
-  saveCandleDatasetToFirestore,
-  makeTemporaryDatasetPermanent,
-  loadCandleDatasetsListFromFirestore,
-  loadCandleDatasetDataFromFirestore,
-  deleteCandleDatasetFromFirestore,
   MarketCandleDatasetMetadata,
   calculateDatasetSizeInBytes,
   CandleDatasetProgress,
-  saveBacktestConfigToFirestore,
-  loadBacktestConfigsFromFirestore,
-  deleteBacktestConfigFromFirestore,
-  SavedBacktestConfigRecord,
-  saveAllowedPairsToFirestore,
-  loadAllowedPairsFromFirestore,
-} from '../services/firebase';
+  loadAllowedPairs,
+} from '../services/database';
 import {
   getCloudSqlStatus,
   saveDatasetToCloudSql,
@@ -331,7 +321,7 @@ export const BacktestScannerModal: React.FC<BacktestScannerModalProps> = ({
   // بارگذاری ارزهای مجاز ذخیره‌شده از دیتابیس برای صرافی انتخابی (در مرورگر جدید، بارگذاری تمام نمادهای کریپتویی فعال به جای لیست محدود ۲۰تایی)
   useEffect(() => {
     let cancelled = false;
-    loadAllowedPairsFromFirestore(currentUser || 'amir', selectedExchange)
+    loadAllowedPairs(currentUser || 'amir', selectedExchange)
       .then(async (loaded) => {
         if (cancelled) return;
         if (loaded && loaded.length > 0) {
@@ -509,35 +499,40 @@ export const BacktestScannerModal: React.FC<BacktestScannerModalProps> = ({
   const [isLoadingLastBacktest, setIsLoadingLastBacktest] = useState<boolean>(false);
   const hasAutoHydratedLastBacktestRef = useRef<boolean>(false);
 
-  const fetchLastBacktestSummary = useCallback(async () => {
+  const fetchLastBacktestState = useCallback(async (includeTrades: boolean = false) => {
     try {
-      const res = await fetch('/api/backtest/last?includeTrades=false');
-      if (!res.ok) return null;
+      const res = await fetch(`/api/backtest/last?includeTrades=${includeTrades}&_t=${Date.now()}`, {
+        cache: 'no-store',
+      });
+      if (!res.ok) return { backtest: null as any, dbConnected: false };
       const data = await res.json();
+      const dbConnected = Boolean(data?.dbConnected);
       if (data?.success && data.exists && data.backtest) {
         setLastBacktestSummary(data.backtest);
-        return data.backtest;
+        return { backtest: data.backtest, dbConnected };
       }
       setLastBacktestSummary(null);
-      return null;
+      return { backtest: null as any, dbConnected };
     } catch {
-      return null;
+      return { backtest: null as any, dbConnected: false };
     }
   }, []);
+
+  const fetchLastBacktestSummary = useCallback(async () => {
+    const { backtest } = await fetchLastBacktestState(false);
+    return backtest;
+  }, [fetchLastBacktestState]);
 
   const handleLoadLastBacktest = useCallback(async (silent: boolean = false) => {
     setIsLoadingLastBacktest(true);
     try {
-      const res = await fetch('/api/backtest/last?includeTrades=true');
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
-      if (!data?.success || !data.exists || !data.backtest) {
+      const { backtest: bt } = await fetchLastBacktestState(true);
+      if (!bt) {
         if (!silent) {
-          showToast('⚠️ هنوز هیچ بک‌تست ذخیره‌شده‌ای روی سرور وجود ندارد.');
+          showToast('⚠️ هنوز هیچ بک‌تست ذخیره‌شده‌ای در دیتابیس PostgreSQL وجود ندارد.');
         }
         return false;
       }
-      const bt = data.backtest;
       setLastBacktestSummary(bt);
 
       const nextExchange: ExchangeType = bt.exchange === 'binance' ? 'binance' : 'xt';
@@ -568,18 +563,14 @@ export const BacktestScannerModal: React.FC<BacktestScannerModalProps> = ({
       if (bt.strategyId) {
         setSelectedStrategyId(bt.strategyId);
       }
-      if (Array.isArray(bt.results) && bt.results.length > 0) {
-        setResults(bt.results);
-      }
-      if (Array.isArray(bt.allTrades) && bt.allTrades.length > 0) {
-        setAllCollectedTrades(bt.allTrades);
-      }
-      if (Array.isArray(bt.skippedSymbols)) {
-        setSkippedSymbols(bt.skippedSymbols);
-      }
-      if (Number(bt.symbolCount) > 0) {
-        setCachedCount(Number(bt.symbolCount));
-      }
+
+      // همیشه نتایج و معاملات قبلی مرورگر را با دیتای قطعی دیتابیس جایگزین کن تا کش قدیمی نماند
+      const nextResults = Array.isArray(bt.results) ? bt.results : [];
+      const nextTrades = Array.isArray(bt.allTrades) ? bt.allTrades : [];
+      setResults(nextResults);
+      setAllCollectedTrades(nextTrades);
+      setSkippedSymbols(Array.isArray(bt.skippedSymbols) ? bt.skippedSymbols : []);
+      setCachedCount(Number(bt.symbolCount || cleanSymbols.length || 0));
 
       try {
         localStorage.setItem('backtest_time_range_start_ms', String(nextStart));
@@ -590,6 +581,16 @@ export const BacktestScannerModal: React.FC<BacktestScannerModalProps> = ({
           localStorage.setItem('backtest_selected_allowed_symbols', JSON.stringify(cleanSymbols));
           localStorage.setItem(`backtest_selected_allowed_symbols_${nextExchange}`, JSON.stringify(cleanSymbols));
         }
+        if (nextResults.length === 0) {
+          localStorage.removeItem('backtest_scanned_results_v2');
+        }
+        if (nextTrades.length === 0) {
+          localStorage.removeItem('backtest_scanned_trades_v2');
+        }
+        if (bt.datasetId) {
+          localStorage.setItem('backtest_last_synced_dataset_id', String(bt.datasetId));
+        }
+        localStorage.setItem('backtest_last_synced_run_at', String(bt.lastRunAt || ''));
       } catch {}
 
       await checkCurrentRangeStatusRef.current?.({
@@ -599,11 +600,13 @@ export const BacktestScannerModal: React.FC<BacktestScannerModalProps> = ({
         endTime: nextEnd,
         datasetId: bt.datasetId || null,
         symbols: cleanSymbols.length > 0 ? cleanSymbols : undefined,
+        forceHydrateResults: true,
       });
 
       if (!silent) {
+        const srcLabel = bt.source === 'postgres' ? 'PostgreSQL' : 'سرور';
         showToast(
-          `✅ آخرین بک‌تست (${nextExchange.toUpperCase()} ${nextTf} • ${bt.symbolCount || cleanSymbols.length} ارز • ${nextDays} روزه) بارگذاری شد.`
+          `✅ آخرین بک‌تست از ${srcLabel} (${nextExchange.toUpperCase()} ${nextTf} • ${bt.symbolCount || cleanSymbols.length} ارز • ${nextDays} روزه) بارگذاری شد.`
         );
       }
       return true;
@@ -615,7 +618,7 @@ export const BacktestScannerModal: React.FC<BacktestScannerModalProps> = ({
     } finally {
       setIsLoadingLastBacktest(false);
     }
-  }, [onSelectExchange]);
+  }, [fetchLastBacktestState, onSelectExchange]);
 
   useEffect(() => {
     getCloudSqlStatus().then((st) => setCloudSqlStatus(st)).catch(() => {});
@@ -1218,6 +1221,7 @@ export const BacktestScannerModal: React.FC<BacktestScannerModalProps> = ({
     timeframe?: Timeframe;
     datasetId?: string | null;
     symbols?: string[];
+    forceHydrateResults?: boolean;
   }) => {
     const reqSeq = ++rangeStatusSeqRef.current;
     setIsCheckingRange(true);
@@ -1232,10 +1236,12 @@ export const BacktestScannerModal: React.FC<BacktestScannerModalProps> = ({
       const explicitId = overrides?.datasetId !== undefined
         ? (overrides.datasetId || undefined)
         : (activeSessionDatasetId || undefined);
+      const forceHydrate = Boolean(overrides?.forceHydrateResults);
 
       const res = await fetch('/api/backtest/range-status', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        cache: 'no-store',
         body: JSON.stringify({
           exchange: targetExchange,
           timeframe: targetTf,
@@ -1243,7 +1249,7 @@ export const BacktestScannerModal: React.FC<BacktestScannerModalProps> = ({
           endTime: targetEnd,
           datasetId: explicitId,
           symbols: targetSymbols,
-          includeTrades: allCollectedTradesCountRef.current === 0,
+          includeTrades: forceHydrate || allCollectedTradesCountRef.current === 0,
         }),
       });
       const data = await res.json();
@@ -1262,14 +1268,14 @@ export const BacktestScannerModal: React.FC<BacktestScannerModalProps> = ({
           if (!isScanningRef.current && Array.isArray(data.results) && data.results.length > 0) {
             let hydratedResults = false;
             setResults((prev) => {
-              if (prev.length === 0) {
+              if (forceHydrate || prev.length === 0) {
                 hydratedResults = true;
                 return data.results;
               }
               return prev;
             });
             const expectedCount = Number(data.allTradesCount || (Array.isArray(data.allTrades) ? data.allTrades.length : 0));
-            if (expectedCount > 0 && (hydratedResults || allCollectedTradesCountRef.current === 0)) {
+            if (expectedCount > 0 && (forceHydrate || hydratedResults || allCollectedTradesCountRef.current === 0)) {
               if (Array.isArray(data.allTrades) && data.allTrades.length >= expectedCount) {
                 setAllCollectedTrades(data.allTrades);
               } else {
@@ -1277,6 +1283,7 @@ export const BacktestScannerModal: React.FC<BacktestScannerModalProps> = ({
                   const fullRes = await fetch('/api/backtest/range-status', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
+                    cache: 'no-store',
                     body: JSON.stringify({
                       exchange: targetExchange,
                       timeframe: targetTf,
@@ -1431,14 +1438,42 @@ export const BacktestScannerModal: React.FC<BacktestScannerModalProps> = ({
     if (!isOpen) return;
     let cancelled = false;
     (async () => {
-      const summary = await fetchLastBacktestSummary();
-      if (cancelled || !summary || hasAutoHydratedLastBacktestRef.current) return;
-      let hasLocalRange = false;
+      const { backtest: summary, dbConnected } = await fetchLastBacktestState(false);
+      if (cancelled) return;
+
+      // اگر دیتابیس PostgreSQL متصل است ولی هیچ بک‌تستی در آن وجود ندارد، کش قدیمی مرورگر را پاک کن تا همه مرورگرها یکسان باشند
+      if (dbConnected && !summary) {
+        setResults([]);
+        setAllCollectedTrades([]);
+        setActiveSessionDatasetId(null);
+        setCachedCount(0);
+        try {
+          localStorage.removeItem('backtest_scanned_results_v2');
+          localStorage.removeItem('backtest_scanned_trades_v2');
+          localStorage.removeItem('backtest_last_synced_dataset_id');
+          localStorage.removeItem('backtest_last_synced_run_at');
+        } catch {}
+        return;
+      }
+
+      if (!summary) return;
+
+      let lastSyncedId = '';
+      let lastSyncedRunAt = '';
       try {
-        hasLocalRange = Boolean(localStorage.getItem('backtest_time_range_start_ms'));
+        lastSyncedId = localStorage.getItem('backtest_last_synced_dataset_id') || '';
+        lastSyncedRunAt = localStorage.getItem('backtest_last_synced_run_at') || '';
       } catch {}
-      // در مرورگر جدید (که هنوز بازه یا نتیجه محلی ندارد)، آخرین بک‌تست سرور را خودکار بارگذاری کن
-      if (!hasLocalRange && results.length === 0) {
+
+      const dbDatasetId = String(summary.datasetId || '');
+      const dbRunAt = String(summary.lastRunAt || '');
+      const isOutOfSyncWithDb =
+        !lastSyncedId ||
+        lastSyncedId !== dbDatasetId ||
+        lastSyncedRunAt !== dbRunAt;
+
+      // هر زمان آخرین بک‌تست دیتابیس با کش مرورگر فرق دارد (یا مرورگر هنوز همگام نشده)، مستقیم از PostgreSQL جایگزین کن
+      if (isOutOfSyncWithDb || results.length === 0 || !hasAutoHydratedLastBacktestRef.current) {
         hasAutoHydratedLastBacktestRef.current = true;
         await handleLoadLastBacktest(true);
       }
@@ -1446,7 +1481,7 @@ export const BacktestScannerModal: React.FC<BacktestScannerModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [isOpen, fetchLastBacktestSummary, handleLoadLastBacktest]);
+  }, [isOpen, fetchLastBacktestState, handleLoadLastBacktest]);
 
   useEffect(() => {
     if (isOpen && !isScanning && results.length > 0) {
@@ -1541,6 +1576,10 @@ export const BacktestScannerModal: React.FC<BacktestScannerModalProps> = ({
             if (st.datasetId) {
               setActiveSessionDatasetId(st.datasetId);
               hasSyncedDatasetIdRef.current = st.datasetId;
+              try {
+                localStorage.setItem('backtest_last_synced_dataset_id', String(st.datasetId));
+                localStorage.setItem('backtest_last_synced_run_at', String(st.lastRunAt || ''));
+              } catch {}
             }
 
             // تطبیق هوشمند بازه زمانی و نمادها با دیتابیس بلافاصله پس از اتمام اسکن
@@ -1566,9 +1605,10 @@ export const BacktestScannerModal: React.FC<BacktestScannerModalProps> = ({
               startTime: dbStartTime > 0 ? dbStartTime : undefined,
               endTime: dbEndTime > 0 ? dbEndTime : undefined,
             });
+            fetchLastBacktestSummary().catch(() => {});
 
             if (st.stage === 'completed') {
-              showToast('✅ اسکن جفت‌ارزها پایان یافت و با موفقیت با دیتابیس تطبیق داده شد.');
+              showToast('✅ اسکن جفت‌ارزها پایان یافت و با موفقیت در PostgreSQL ذخیره شد.');
             }
           } else if (!initialPollDoneRef.current) {
             // بارگذاری اولیه یکباره در زمان باز شدن صفحه در صورتی که دیتای سرور موجود است
@@ -1858,6 +1898,8 @@ export const BacktestScannerModal: React.FC<BacktestScannerModalProps> = ({
         try {
           localStorage.removeItem('backtest_scanned_results_v2');
           localStorage.removeItem('backtest_scanned_trades_v2');
+          localStorage.removeItem('backtest_last_synced_dataset_id');
+          localStorage.removeItem('backtest_last_synced_run_at');
         } catch {}
         setRangeStatus({ exists: false });
         setActiveSessionDatasetId(null);
@@ -1865,6 +1907,7 @@ export const BacktestScannerModal: React.FC<BacktestScannerModalProps> = ({
         showToast('🗑️ داده‌های این بازه زمانی با موفقیت از دیتابیس PostgreSQL و حافظه حذف شدند.');
         // Re-check database range status immediately to update the UI
         checkCurrentRangeStatusRef.current?.({ datasetId: null });
+        fetchLastBacktestSummary().catch(() => {});
       } else {
         showToast('❌ خطا در حذف داده‌های بازه از دیتابیس.');
       }
@@ -1891,9 +1934,12 @@ export const BacktestScannerModal: React.FC<BacktestScannerModalProps> = ({
         setScanMaxDrawdown(0);
         setRangeStatus({ exists: false });
         setActiveSessionDatasetId(null);
+        setLastBacktestSummary(null);
         try {
           localStorage.removeItem('backtest_scanned_results_v2');
           localStorage.removeItem('backtest_scanned_trades_v2');
+          localStorage.removeItem('backtest_last_synced_dataset_id');
+          localStorage.removeItem('backtest_last_synced_run_at');
         } catch {}
         setIsClearAllCandlesPromptOpen(false);
         setIsDeleteRangePromptOpen(false);
@@ -2310,7 +2356,7 @@ export const BacktestScannerModal: React.FC<BacktestScannerModalProps> = ({
     setIsSaveConfigModalOpen(true);
   };
 
-  const handleConfirmSaveConfigToFirestore = async (e: React.FormEvent) => {
+  const handleConfirmSaveConfigToDb = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmedName = customConfigName.trim();
     if (!trimmedName) {
@@ -2355,12 +2401,12 @@ export const BacktestScannerModal: React.FC<BacktestScannerModalProps> = ({
         updatedAt: new Date().toISOString(),
       };
 
-      const ok = await saveTestConfigToFirestore(currentUser || 'amir', record);
+      const ok = await saveTestConfig(currentUser || 'amir', record);
       if (ok) {
-        showToast(`✅ کانفیگ «${trimmedName}» با موفقیت در دیتابیس ابری ذخیره شد!`);
+        showToast(`✅ کانفیگ «${trimmedName}» با موفقیت در دیتابیس PostgreSQL ذخیره شد!`);
         setIsSaveConfigModalOpen(false);
       } else {
-        showToast('❌ خطا در ذخیره کانفیگ در دیتابیس.');
+        showToast('❌ خطا در ذخیره کانفیگ در دیتابیس PostgreSQL.');
       }
     } catch (err) {
       console.error('Error saving test config:', err);
@@ -2374,11 +2420,11 @@ export const BacktestScannerModal: React.FC<BacktestScannerModalProps> = ({
     setIsLoadConfigModalOpen(true);
     setIsLoadingConfigs(true);
     try {
-      const list = await loadTestConfigsFromFirestore(currentUser || 'amir');
+      const list = await loadTestConfigs(currentUser || 'amir');
       setSavedTestConfigs(list);
     } catch (err) {
       console.error('Error loading test configs:', err);
-      showToast('❌ خطا در دریافت کانفیگ‌ها از دیتابیس.');
+      showToast('❌ خطا در دریافت کانفیگ‌ها از دیتابیس PostgreSQL.');
     } finally {
       setIsLoadingConfigs(false);
     }
@@ -2445,7 +2491,7 @@ export const BacktestScannerModal: React.FC<BacktestScannerModalProps> = ({
     e.stopPropagation();
     setDeletingConfigId(configId);
     try {
-      const ok = await deleteTestConfigFromFirestore(currentUser || 'amir', configId);
+      const ok = await deleteTestConfig(currentUser || 'amir', configId);
       if (ok) {
         setSavedTestConfigs((prev) => prev.filter((c) => c.id !== configId));
         showToast('🗑️ کانفیگ با موفقیت از دیتابیس حذف شد.');
@@ -2489,8 +2535,7 @@ export const BacktestScannerModal: React.FC<BacktestScannerModalProps> = ({
     // ۱. اگر دیتا در دیتابیس به صورت بافر موقت اسکن اخیر موجود است، بلافاصله آن را در PostgreSQL اختصاصی دائمی کن
     if (activeSessionDatasetId) {
       try {
-        await promoteDatasetInCloudSql(activeSessionDatasetId, trimmedName).catch(() => {});
-        await makeTemporaryDatasetPermanent(currentUser || 'amir', activeSessionDatasetId, trimmedName).catch(() => {});
+        await promoteDatasetInCloudSql(activeSessionDatasetId, trimmedName);
         showToast(`⚡ بسته کندل‌های «${trimmedName}» به صورت آنی در PostgreSQL دائمی شد (بدون نیاز به آپلود مجدد)!`);
         setIsSaveCandleModalOpen(false);
         setActiveSessionDatasetId(null);
@@ -2501,7 +2546,7 @@ export const BacktestScannerModal: React.FC<BacktestScannerModalProps> = ({
       }
     }
 
-    // ۲. ذخیره‌سازی در PostgreSQL (با ظرفیت و سرعت بالا)
+    // ۲. ذخیره‌سازی مستقیم در PostgreSQL سرور
     setUploadProgress({
       currentChunk: 0,
       totalChunks: Math.ceil((rangeStatus?.dataset?.symbolCount || cachedCount || 10) / 5),
@@ -2509,7 +2554,6 @@ export const BacktestScannerModal: React.FC<BacktestScannerModalProps> = ({
       statusText: 'در حال ذخیره‌سازی مستقیم در پایگاه‌داده PostgreSQL...',
     });
     try {
-      // ذخیره در PostgreSQL سرور
       const sqlRes = await saveDatasetToCloudSql({
         name: trimmedName,
         userId: currentUser || 'amir',
@@ -2522,26 +2566,11 @@ export const BacktestScannerModal: React.FC<BacktestScannerModalProps> = ({
         showToast(`✅ بسته کندل‌های «${trimmedName}» با موفقیت در دیتابیس PostgreSQL ذخیره شد!`);
         setIsSaveCandleModalOpen(false);
       } else {
-        // Fallback به Firestore اگر سرور بافر نداشت
-        const cacheEntries = Array.from(GLOBAL_CANDLE_CACHE.values());
-        const res = await saveCandleDatasetToFirestore(
-          currentUser || 'amir',
-          trimmedName,
-          timeframe,
-          cacheEntries,
-          (p) => setUploadProgress(p),
-          false
-        );
-        if (res.success) {
-          showToast(`✅ بسته کندل‌های «${trimmedName}» با موفقیت در دیتابیس ذخیره شد!`);
-          setIsSaveCandleModalOpen(false);
-        } else {
-          showToast('❌ خطا در ذخیره کندل‌ها در دیتابیس.');
-        }
+        showToast(`❌ خطا در ذخیره کندل‌ها در PostgreSQL: ${sqlRes.error || 'دیتابیس در دسترس نیست.'}`);
       }
     } catch (err) {
       console.error('Error saving candle dataset:', err);
-      showToast('❌ خطا در ذخیره کندل‌ها.');
+      showToast('❌ خطا در ذخیره کندل‌ها در PostgreSQL.');
     } finally {
       setIsSavingCandles(false);
       setUploadProgress(null);
@@ -2552,42 +2581,34 @@ export const BacktestScannerModal: React.FC<BacktestScannerModalProps> = ({
     setIsLoadCandleModalOpen(true);
     setIsLoadingCandles(true);
     try {
-      const [sqlList, firestoreList, sqlStatus] = await Promise.all([
+      const [sqlList, sqlStatus] = await Promise.all([
         getCloudSqlDatasets().catch(() => []),
-        loadCandleDatasetsListFromFirestore(currentUser || 'amir').catch(() => []),
         getCloudSqlStatus().catch(() => null),
       ]);
       if (sqlStatus) setCloudSqlStatus(sqlStatus);
 
-      // ادغام لیست‌ها با اولویت دیتابیس PostgreSQL سرور اختصاصی
-      const map = new Map<string, MarketCandleDatasetMetadata>();
-      for (const item of firestoreList) {
-        map.set(item.id, item);
-      }
-      for (const item of sqlList) {
-        map.set(item.id, {
-          id: item.id,
-          name: item.name,
-          userId: item.userId,
-          timeframe: item.timeframe,
-          symbolCount: item.symbolCount,
-          totalCandles: item.totalCandles,
-          symbolsList: item.symbolsList ? JSON.parse(item.symbolsList) : [],
-          chunkCount: 1,
-          dataSizeBytes: item.dataSizeBytes || 0,
-          dataSizeFormatted: item.dataSizeFormatted || '',
-          isTemporary: item.isTemporary,
-          createdAt: item.createdAt,
-          updatedAt: item.updatedAt,
-        });
-      }
-      const combined = Array.from(map.values()).sort(
+      const mapped: MarketCandleDatasetMetadata[] = sqlList.map((item) => ({
+        id: item.id,
+        name: item.name,
+        userId: item.userId,
+        timeframe: item.timeframe,
+        symbolCount: item.symbolCount,
+        totalCandles: item.totalCandles,
+        symbolsList: item.symbolsList ? (() => { try { return JSON.parse(item.symbolsList); } catch { return []; } })() : [],
+        chunkCount: 1,
+        dataSizeBytes: item.dataSizeBytes || 0,
+        dataSizeFormatted: item.dataSizeFormatted || '',
+        isTemporary: item.isTemporary,
+        createdAt: item.createdAt,
+        updatedAt: item.updatedAt,
+      }));
+      const combined = mapped.sort(
         (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
       );
       setSavedCandleDatasets(combined);
     } catch (err) {
       console.error('Error loading candle datasets:', err);
-      showToast('❌ خطا در دریافت لیست کندل‌ها.');
+      showToast('❌ خطا در دریافت لیست کندل‌ها از PostgreSQL.');
     } finally {
       setIsLoadingCandles(false);
     }
@@ -2599,26 +2620,15 @@ export const BacktestScannerModal: React.FC<BacktestScannerModalProps> = ({
       currentChunk: 0,
       totalChunks: dataset.chunkCount || 1,
       percent: 10,
-      statusText: 'در حال دریافت فوق‌سریع داده‌های کندل از سرور PostgreSQL اختصاصی...',
+      statusText: 'در حال دریافت داده‌های کندل از سرور PostgreSQL اختصاصی...',
     });
     try {
-      let entries: { pair: any; candles: any[]; timeframe: string }[] = [];
-
-      // تلاش اول: لود سریع از سرور PostgreSQL اختصاصی
       const sqlRes = await loadDatasetFromCloudSql(dataset.id);
-      if (sqlRes && sqlRes.success && Array.isArray(sqlRes.entries) && sqlRes.entries.length > 0) {
-        entries = sqlRes.entries;
-      } else {
-        // فالبک به Firestore
-        entries = await loadCandleDatasetDataFromFirestore(
-          currentUser || 'amir',
-          dataset.id,
-          (p) => setDownloadProgress(p)
-        );
-      }
+      const entries: { pair: any; candles: any[]; timeframe: string }[] =
+        sqlRes && sqlRes.success && Array.isArray(sqlRes.entries) ? sqlRes.entries : [];
 
       if (entries.length === 0) {
-        showToast('⚠️ متأسفانه داده‌ای برای این بسته یافت نشد.');
+        showToast('⚠️ متأسفانه داده‌ای برای این بسته در PostgreSQL یافت نشد.');
         return;
       }
 
@@ -2651,7 +2661,7 @@ export const BacktestScannerModal: React.FC<BacktestScannerModalProps> = ({
       showToast(`⚡ ${entries.length} جفت‌ارز با موفقیت از سرور PostgreSQL بازیابی شدند!`);
     } catch (err) {
       console.error('Error applying candle dataset:', err);
-      showToast('❌ خطا در بازیابی بسته کندل‌ها.');
+      showToast('❌ خطا در بازیابی بسته کندل‌ها از PostgreSQL.');
     } finally {
       setLoadingDatasetId(null);
     }
@@ -2661,15 +2671,12 @@ export const BacktestScannerModal: React.FC<BacktestScannerModalProps> = ({
     e.stopPropagation();
     setDeletingDatasetId(datasetId);
     try {
-      await Promise.all([
-        deleteDatasetFromCloudSql(datasetId).catch(() => {}),
-        deleteCandleDatasetFromFirestore(currentUser || 'amir', datasetId).catch(() => {}),
-      ]);
+      await deleteDatasetFromCloudSql(datasetId);
       setSavedCandleDatasets((prev) => prev.filter((d) => d.id !== datasetId));
-      showToast('🗑️ بسته کندل‌ها با موفقیت از دیتابیس حذف شد.');
+      showToast('🗑️ بسته کندل‌ها با موفقیت از دیتابیس PostgreSQL حذف شد.');
     } catch (err) {
       console.error('Delete candle dataset error:', err);
-      showToast('❌ خطا در حذف بسته کندل‌ها.');
+      showToast('❌ خطا در حذف بسته کندل‌ها از PostgreSQL.');
     } finally {
       setDeletingDatasetId(null);
     }
@@ -4848,7 +4855,7 @@ export const BacktestScannerModal: React.FC<BacktestScannerModalProps> = ({
         <SaveConfigModal
           isOpen={isSaveConfigModalOpen}
           onClose={() => setIsSaveConfigModalOpen(false)}
-          onSave={handleConfirmSaveConfigToFirestore}
+          onSave={handleConfirmSaveConfigToDb}
           customConfigName={customConfigName}
           setCustomConfigName={setCustomConfigName}
           isSaving={isSavingConfig}

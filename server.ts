@@ -6240,6 +6240,7 @@ app.post('/api/backtest/reset', (_req, res) => {
 
 // 6.5.3 Get Current Server Backtest Status & Live Progress
 app.get('/api/backtest/status', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
   const includeAllTrades =
     req.query.includeTrades === 'true' ||
     (req.query.includeTrades !== 'false' && serverBacktestState.allTrades.length <= 2500) ||
@@ -6273,14 +6274,17 @@ app.get('/api/backtest/status', (req, res) => {
 
 // 6.5.3.0 Get Latest Completed Backtest Across Browsers (PG + Persistent Disk Snapshot + Local Datasets)
 app.get('/api/backtest/last', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
   try {
     const includeTrades = req.query.includeTrades === 'true';
     const diskSnap = loadLastBacktestSnapshot();
     let best: any = null;
+    let dbConnected = false;
 
     // 1) Inspect PostgreSQL for the newest dataset with chunks/results
     try {
       const initRes = await ensureDatabaseInitialized();
+      dbConnected = Boolean(initRes.success);
       if (initRes.success) {
         const pgRes = await pool.query(
           `SELECT cd.id, cd.name, cd.exchange, cd.timeframe, cd.start_time, cd.end_time,
@@ -6345,8 +6349,9 @@ app.get('/api/backtest/last', async (req, res) => {
       }
     } catch {}
 
-    // 2) Compare against persistent disk snapshot (data/last-backtest.json)
-    if (diskSnap && diskSnap.datasetId) {
+    // 2) Only fall back to persistent disk snapshot (data/last-backtest.json) when PostgreSQL is NOT connected
+    // When PostgreSQL is online, PostgreSQL is the single authoritative source of truth across all browsers!
+    if (!dbConnected && diskSnap && diskSnap.datasetId) {
       const snapTime = new Date(diskSnap.lastRunAt || 0).getTime();
       const bestTime = best ? new Date(best.lastRunAt || 0).getTime() : 0;
       const diskHasChunks = countLocalDatasetChunks(diskSnap.datasetId) > 0;
@@ -6373,8 +6378,8 @@ app.get('/api/backtest/last', async (req, res) => {
       }
     }
 
-    // 3) Fallback to newest local disk dataset in data/candle_chunks
-    if (!best) {
+    // 3) Fallback to newest local disk dataset only when PostgreSQL is offline
+    if (!dbConnected && !best) {
       const localList = listLocalDatasets();
       if (localList.length > 0) {
         const ld = localList[0];
@@ -6442,7 +6447,7 @@ app.get('/api/backtest/last', async (req, res) => {
     }
 
     if (!best) {
-      return res.json({ success: true, exists: false, backtest: null });
+      return res.json({ success: true, exists: false, dbConnected, backtest: null });
     }
 
     const totalTrades = Array.isArray(best.allTrades) ? best.allTrades.length : 0;
@@ -6455,6 +6460,7 @@ app.get('/api/backtest/last', async (req, res) => {
     res.json({
       success: true,
       exists: true,
+      dbConnected,
       backtest: {
         datasetId: best.datasetId,
         exchange: best.exchange,
@@ -7029,6 +7035,7 @@ const handleClearAllCandles = async (_req: any, res: any) => {
 app.post('/api/candles/clear-all', handleClearAllCandles);
 app.delete('/api/candles/clear-all', handleClearAllCandles);
 app.post('/api/datasets/clear-all', handleClearAllCandles);
+app.post('/api/backtest/clear-all-candles', handleClearAllCandles);
 
 
 // =========================================================================
@@ -9072,6 +9079,7 @@ app.post('/api/optimizer/evaluate-candidate', async (req, res) => {
 // 6.6 POSTGRESQL TEST CONFIGURATIONS (test_configs table)
 // =========================================================================
 app.get('/api/test-configs', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
   try {
     const initRes = await ensureDatabaseInitialized();
     if (!initRes.success) {
@@ -9159,6 +9167,7 @@ app.delete('/api/test-configs/:id', async (req, res) => {
 // 6.7 POSTGRESQL ALLOWED PAIRS LISTS (allowed_pairs table)
 // =========================================================================
 app.get('/api/allowed-pairs', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
   try {
     const initRes = await ensureDatabaseInitialized();
     if (!initRes.success) {
@@ -11860,6 +11869,7 @@ async function hydrateActiveMlModelFromDatabase(): Promise<void> {
 }
 
 app.get('/api/ml/active-model', async (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
   try {
     const activeModel = getActiveMlModel();
     const savedMap = new Map<string, any>();

@@ -362,7 +362,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
             </form>
 
             <div className="text-center pt-2 border-t border-[#1a2333] text-[11px] text-gray-500">
-              داده‌های کاربری شما به صورت خودکار در Firebase Firestore ذخیره و همگام‌سازی می‌گردد.
+              داده‌های کاربری شما به صورت خودکار در دیتابیس PostgreSQL ذخیره و همگام‌سازی می‌گردد.
             </div>
           </div>
         ) : (

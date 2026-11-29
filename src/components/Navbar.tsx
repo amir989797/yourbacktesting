@@ -272,12 +272,12 @@ export const Navbar: React.FC<NavbarProps> = ({
             )}
           </div>
 
-          {/* User profile & Firebase indicator */}
+          {/* User profile & PostgreSQL indicator */}
           <div className="flex items-center gap-1.5 pl-1 border-r border-[#2d3443] pr-2">
             <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#141b27] border border-[#2b3548] text-[11px]">
               <UserCheck className="w-3.5 h-3.5 text-amber-400" />
               <span className="text-white font-mono font-bold">{currentUser || 'amir'}</span>
-              <span className="hidden sm:inline-block w-1.5 h-1.5 rounded-full bg-emerald-400" title="همگام با Firebase"></span>
+              <span className="hidden sm:inline-block w-1.5 h-1.5 rounded-full bg-emerald-400" title="همگام با PostgreSQL"></span>
             </div>
 
             {onSignOut && (

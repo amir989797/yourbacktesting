@@ -1,7 +1,7 @@
 import React from 'react';
 import { CloudUpload, X, Database, Loader2 } from 'lucide-react';
 import { CloudSqlStatus } from '../../services/cloudsql';
-import { CandleDatasetProgress } from '../../services/firebase';
+import { CandleDatasetProgress } from '../../services/database';
 import { GLOBAL_CANDLE_CACHE } from './types';
 
 export interface SaveCandleModalProps {

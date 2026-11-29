@@ -26,11 +26,11 @@ import {
   getMaxLeverageForSymbol,
 } from '../LiveTradingTab';
 import {
-  saveAllowedPairsToFirestore,
-  loadAllAllowedPairsListsFromFirestore,
-  deleteAllowedPairsFromFirestore,
+  saveAllowedPairs,
+  loadAllAllowedPairsLists,
+  deleteAllowedPairs,
   AllowedPairsRecord,
-} from '../../services/firebase';
+} from '../../services/database';
 
 export interface AllowedPairsModalProps {
   isOpen: boolean;
@@ -116,7 +116,7 @@ export const AllowedPairsModal: React.FC<AllowedPairsModalProps> = ({
   const loadSavedLists = async (targetEx: 'xt' | 'binance') => {
     setIsLoadingDb(true);
     try {
-      const lists = await loadAllAllowedPairsListsFromFirestore(userId, targetEx);
+      const lists = await loadAllAllowedPairsLists(userId, targetEx);
       setSavedLists(lists);
     } catch (err) {
       console.warn('loadSavedLists error:', err);
@@ -223,7 +223,7 @@ export const AllowedPairsModal: React.FC<AllowedPairsModalProps> = ({
     showToast(`🎯 ${count} ارز برتر بر اساس مارکت‌کپ انتخاب شدند.`);
   };
 
-  // ذخیره در دیتابیس Firestore با تفکیک صرافی و محدودیت ۱۰ لیست
+  // ذخیره در دیتابیس PostgreSQL با تفکیک صرافی و محدودیت ۱۰ لیست
   const handleSaveToDatabase = async () => {
     const arr = Array.from(tempSelectedSymbols).filter((s) => !isXtExcludedSymbol(s));
     if (arr.length === 0) {
@@ -234,7 +234,7 @@ export const AllowedPairsModal: React.FC<AllowedPairsModalProps> = ({
     const cleanTitle = (listName || `لیست ${activeExchange.toUpperCase()} ${savedLists.length + 1}`).trim();
     setIsSavingDb(true);
     try {
-      const result = await saveAllowedPairsToFirestore(userId, arr, activeExchange, cleanTitle);
+      const result = await saveAllowedPairs(userId, arr, activeExchange, cleanTitle);
       if (result.success) {
         setDbSavedTime(new Date().toLocaleTimeString('fa-IR'));
         showToast(result.message);
@@ -266,7 +266,7 @@ export const AllowedPairsModal: React.FC<AllowedPairsModalProps> = ({
     e.stopPropagation();
     setDeletingListId(record.id);
     try {
-      await deleteAllowedPairsFromFirestore(userId, record.id, activeExchange);
+      await deleteAllowedPairs(userId, record.id, activeExchange);
       showToast(`🗑️ لیست «${record.listName}» با موفقیت حذف شد.`);
       await loadSavedLists(activeExchange);
     } catch (err) {
@@ -289,7 +289,7 @@ export const AllowedPairsModal: React.FC<AllowedPairsModalProps> = ({
     setIsSavingDb(true);
     try {
       const cleanTitle = (listName || `لیست ${activeExchange.toUpperCase()} ${savedLists.length + 1}`).trim();
-      await saveAllowedPairsToFirestore(userId, arr, activeExchange, cleanTitle);
+      await saveAllowedPairs(userId, arr, activeExchange, cleanTitle);
     } catch (e) {
       console.warn('DB save background error:', e);
     } finally {
@@ -758,7 +758,7 @@ export const AllowedPairsModal: React.FC<AllowedPairsModalProps> = ({
               onClick={handleSaveToDatabase}
               disabled={isSavingDb}
               className="px-3.5 py-2 rounded-xl bg-[#1d273a] hover:bg-[#26344d] text-cyan-300 border border-cyan-500/30 text-xs font-bold transition-colors cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
-              title={`ذخیره در دیتابیس Firestore برای صرافی ${activeExchange.toUpperCase()} (${savedLists.length}/۱۰)`}
+              title={`ذخیره در دیتابیس PostgreSQL برای صرافی ${activeExchange.toUpperCase()} (${savedLists.length}/۱۰)`}
             >
               {isSavingDb ? (
                 <Loader2 className="w-4 h-4 animate-spin text-cyan-400" />

@@ -19,13 +19,25 @@
       "type": "object",
       "properties": {
         "id": { "type": "string" },
+        "datasetId": { "type": "string" },
         "name": { "type": "string" },
         "userId": { "type": "string" },
+        "exchange": { "type": "string" },
         "timeframe": { "type": "string" },
+        "startTime": { "type": "number" },
+        "endTime": { "type": "number" },
+        "daysSpan": { "type": "number" },
+        "estimatedCandles": { "type": "number" },
+        "strategyId": { "type": "string" },
         "symbolCount": { "type": "number" },
         "totalCandles": { "type": "number" },
+        "dataSizeFormatted": { "type": "string" },
+        "resultsCount": { "type": "number" },
+        "allTradesCount": { "type": "number" },
         "symbols": { "type": "array" },
-        "createdAt": { "type": "string" }
+        "lastRunAt": { "type": "string" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
       },
       "required": ["id", "name", "userId", "timeframe"]
     },

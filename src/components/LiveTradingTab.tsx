@@ -70,11 +70,11 @@ import {
 } from '../services/xt';
 import { fetchKlines } from '../services/binance';
 import {
-  saveTestConfigToFirestore,
-  loadTestConfigsFromFirestore,
-  deleteTestConfigFromFirestore,
+  saveTestConfig,
+  loadTestConfigs,
+  deleteTestConfig,
   TestParameterConfigRecord,
-} from '../services/firebase';
+} from '../services/database';
 import { formatPrice } from '../utils/indicators';
 import { getSymbolLotRule } from '../utils/exchangePrecision';
 
@@ -1027,7 +1027,7 @@ export const LiveTradingTab: React.FC<LiveTradingTabProps> = ({
     setIsLoadConfigModalOpen(true);
     setIsLoadingConfigs(true);
     try {
-      const list = await loadTestConfigsFromFirestore(currentUser || 'amir');
+      const list = await loadTestConfigs(currentUser || 'amir');
       setSavedTestConfigs(list);
     } catch (err) {
       console.error('Error loading test configs:', err);
@@ -1103,7 +1103,7 @@ export const LiveTradingTab: React.FC<LiveTradingTabProps> = ({
     e.stopPropagation();
     setDeletingConfigId(configId);
     try {
-      const ok = await deleteTestConfigFromFirestore(currentUser || 'amir', configId);
+      const ok = await deleteTestConfig(currentUser || 'amir', configId);
       if (ok) {
         setSavedTestConfigs((prev) => prev.filter((c) => c.id !== configId));
         showToast('🗑️ کانفیگ با موفقیت از دیتابیس حذف شد.');
@@ -1157,7 +1157,7 @@ export const LiveTradingTab: React.FC<LiveTradingTabProps> = ({
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
       };
-      const ok = await saveTestConfigToFirestore(currentUser || 'amir', record);
+      const ok = await saveTestConfig(currentUser || 'amir', record);
       if (ok) {
         showToast(`💾 کانفیگ «${customConfigName}» با موفقیت در دیتابیس ذخیره شد!`);
         addLog('success', `💾 کانفیگ استراتژی با نام «${customConfigName}» در دیتابیس ذخیره شد.`);

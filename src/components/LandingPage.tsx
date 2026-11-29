@@ -48,7 +48,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onOpenLogin }) => {
           <div className="flex items-center gap-3">
             <div className="hidden md:flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#141b27] border border-[#232e42] text-xs text-gray-300">
               <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
-              <span>دیتابیس ابری Firebase متصل</span>
+              <span>دیتابیس PostgreSQL متصل</span>
             </div>
 
             <button
@@ -82,7 +82,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onOpenLogin }) => {
           </h1>
 
           <p className="text-sm sm:text-base lg:text-lg text-gray-300 max-w-3xl mx-auto leading-relaxed">
-            سامانه حرفه‌ای ارزیابی رفتار قیمت بر اساس محاسبات داینامیک ATR، تایید نقاط شکست E و F، مانیتورینگ زنده جریان داده‌های فیوچرز و ذخیره‌سازی ابری امن اطلاعات در Firebase Firestore.
+            سامانه حرفه‌ای ارزیابی رفتار قیمت بر اساس محاسبات داینامیک ATR، تایید نقاط شکست E و F، مانیتورینگ زنده جریان داده‌های فیوچرز و ذخیره‌سازی امن اطلاعات در دیتابیس PostgreSQL سرور.
           </p>
 
           <div className="pt-4 flex flex-col sm:flex-row items-center justify-center gap-3.5">
@@ -179,15 +179,15 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onOpenLogin }) => {
                 <Database className="w-5 h-5" />
               </div>
               <h3 className="font-extrabold text-white text-sm sm:text-base">
-                ذخیره‌سازی ابری Firebase
+                ذخیره‌سازی در PostgreSQL
               </h3>
               <p className="text-xs text-gray-400 leading-relaxed">
-                همگام‌سازی و ذخیره آنی تنظیمات کاربری، سرمایه اولیه، درصد ریسک و پارامترها در دیتابیس Firestore.
+                همگام‌سازی و ذخیره آنی تنظیمات کاربری، سرمایه اولیه، درصد ریسک و پارامترها در دیتابیس PostgreSQL سرور.
               </p>
             </div>
             <div className="pt-4 mt-2 border-t border-[#1a2333] flex items-center gap-1.5 text-[11px] text-indigo-400 font-mono">
               <CheckCircle className="w-3.5 h-3.5" />
-              <span>Firebase Firestore Sync</span>
+              <span>PostgreSQL Server Sync</span>
             </div>
           </div>
         </div>

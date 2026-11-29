@@ -534,9 +534,9 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
               <div className="w-9 h-9 rounded-xl bg-indigo-500/15 text-indigo-400 flex items-center justify-center mb-3">
                 <Database className="w-5 h-5" />
               </div>
-              <h3 className="font-bold text-white text-sm mb-1.5">ذخیره‌سازی ابری Firebase</h3>
+              <h3 className="font-bold text-white text-sm mb-1.5">ذخیره‌سازی در PostgreSQL</h3>
               <p className="text-xs text-gray-400 leading-relaxed">
-                همگام‌سازی و ذخیره آنی تنظیمات کاربری، سرمایه اولیه، درصد ریسک و پارامترها در Firestore.
+                همگام‌سازی و ذخیره آنی تنظیمات کاربری، سرمایه اولیه، درصد ریسک و پارامترها در دیتابیس PostgreSQL سرور.
               </p>
             </div>
           </div>

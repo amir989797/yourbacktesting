@@ -1,6 +1,6 @@
 import React from 'react';
 import { CloudDownload, X, Database, Loader2, Trash2 } from 'lucide-react';
-import { MarketCandleDatasetMetadata, CandleDatasetProgress } from '../../services/firebase';
+import { MarketCandleDatasetMetadata, CandleDatasetProgress } from '../../services/database';
 import { CloudSqlStatus } from '../../services/cloudsql';
 
 export interface LoadCandleModalProps {
@@ -207,7 +207,7 @@ export const LoadCandleModal: React.FC<LoadCandleModalProps> = ({
         <div className="pt-3 border-t border-[#1f283a] flex items-center justify-between shrink-0 text-xs text-gray-400">
           <div className="flex items-center gap-1.5 text-[11px]">
             <span className="w-2 h-2 rounded-full bg-cyan-400 animate-pulse"></span>
-            <span>اتصال به دیتابیس ابری Firebase Firestore</span>
+            <span>اتصال به دیتابیس PostgreSQL سرور</span>
           </div>
           <button
             type="button"

@@ -1,6 +1,6 @@
 import React from 'react';
 import { FolderOpen, X, Sliders, Loader2, Trash2 } from 'lucide-react';
-import { TestParameterConfigRecord } from '../../services/firebase';
+import { TestParameterConfigRecord } from '../../services/database';
 
 export interface LoadConfigModalProps {
   isOpen: boolean;
@@ -145,7 +145,7 @@ export const LoadConfigModal: React.FC<LoadConfigModalProps> = ({
         <div className="pt-3 border-t border-[#1f283a] flex items-center justify-between shrink-0 text-xs text-gray-400">
           <div className="flex items-center gap-1.5 text-[11px]">
             <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
-            <span>اتصال به دیتابیس ابری Firebase Firestore</span>
+            <span>اتصال به دیتابیس PostgreSQL سرور</span>
           </div>
           <button
             type="button"
