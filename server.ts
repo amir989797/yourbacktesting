@@ -3848,6 +3848,32 @@ function countLocalDatasetChunks(datasetId: string): number {
   }
 }
 
+function listLocalDatasetChunkIndices(datasetId: string): number[] {
+  const dir = path.join(getCandleChunksBaseDir(), datasetId);
+  if (!fs.existsSync(dir)) return [];
+  try {
+    const out: number[] = [];
+    for (const f of fs.readdirSync(dir)) {
+      const m = f.match(/^chunk_(\d+)\.json$/);
+      if (m) out.push(Number(m[1]));
+    }
+    return out.sort((a, b) => a - b);
+  } catch {
+    return [];
+  }
+}
+
+function readSingleLocalDatasetChunk(datasetId: string, chunkIndex: number): any[] | null {
+  const filePath = path.join(getCandleChunksBaseDir(), datasetId, `chunk_${String(chunkIndex).padStart(5, '0')}.json`);
+  if (!fs.existsSync(filePath)) return null;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    return Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 function readLocalDatasetChunks(datasetId: string, onlyIndices?: number[]): { chunkIndex: number; items: any[] }[] {
   const dir = path.join(getCandleChunksBaseDir(), datasetId);
   if (!fs.existsSync(dir)) return [];
@@ -4221,7 +4247,21 @@ function selectBestCandidateFromList(
     return overlappingCandidates[0];
   }
 
-  return null;
+  // Fallback: NEVER return null when PostgreSQL/cache genuinely has datasets for this (exchange, timeframe)!
+  // Returning the best available dataset ensures fresh browsers always see existing DB data and accurate coverage/day-diff details.
+  const rankedFallback = [...filtered].sort((a, b) => {
+    const aStart = Number(a.start_time) || 0;
+    const aEnd = Number(a.end_time) || 0;
+    const bStart = Number(b.start_time) || 0;
+    const bEnd = Number(b.end_time) || 0;
+    const ovA = aStart > 0 && aEnd > aStart ? Math.max(0, Math.min(aEnd, endTime) - Math.max(aStart, startTime)) : 0;
+    const ovB = bStart > 0 && bEnd > bStart ? Math.max(0, Math.min(bEnd, endTime) - Math.max(bStart, startTime)) : 0;
+    if (ovA !== ovB) return ovB - ovA;
+    const cDiff = Number(b.total_candles || 0) - Number(a.total_candles || 0);
+    if (cDiff !== 0) return cDiff;
+    return new Date(b.updated_at || b.created_at || 0).getTime() - new Date(a.updated_at || a.created_at || 0).getTime();
+  });
+  return rankedFallback[0] || null;
 }
 
 // Intelligent Matching of Datasets in PostgreSQL + Local Cache for Time Range & Coverage
@@ -4238,29 +4278,44 @@ async function findBestMatchingDataset(params: {
   if (initRes.success) {
     try {
       if (explicitDatasetId) {
-        const exactRes = await pool.query(`SELECT * FROM candle_datasets WHERE id = $1 LIMIT 1;`, [explicitDatasetId]);
+        const exactRes = await withDbRetry(
+          () => pool.query(`SELECT * FROM candle_datasets WHERE id = $1 LIMIT 1;`, [explicitDatasetId]),
+          2,
+          600
+        );
         if (exactRes.rows.length > 0) {
           if (Number(exactRes.rows[0].total_candles || 0) > 0) {
             return exactRes.rows[0];
           }
-          const chunkCheck = await pool.query(`SELECT 1 FROM candle_chunks WHERE dataset_id = $1 LIMIT 1;`, [explicitDatasetId]);
+          const chunkCheck = await withDbRetry(
+            () => pool.query(`SELECT 1 FROM candle_chunks WHERE dataset_id = $1 LIMIT 1;`, [explicitDatasetId]),
+            2,
+            600
+          );
           if (chunkCheck.rows.length > 0) {
             return exactRes.rows[0];
           }
         }
       }
 
-      const allCandidatesRes = await pool.query(
-        `SELECT * FROM candle_datasets 
-         WHERE LOWER(exchange) = LOWER($1) AND timeframe = $2 AND (total_candles > 0 OR status = 'COMPLETED') 
-         ORDER BY total_candles DESC, updated_at DESC;`,
-        [exchange, timeframe]
+      const allCandidatesRes = await withDbRetry(
+        () =>
+          pool.query(
+            `SELECT * FROM candle_datasets 
+             WHERE LOWER(exchange) = LOWER($1) AND LOWER(timeframe) = LOWER($2) AND (total_candles > 0 OR status = 'COMPLETED') 
+             ORDER BY total_candles DESC, updated_at DESC;`,
+            [exchange, timeframe]
+          ),
+        2,
+        600
       );
       if (allCandidatesRes.rows.length > 0) {
         const matched = selectBestCandidateFromList(allCandidatesRes.rows, params);
         if (matched) return matched;
       }
-    } catch {}
+    } catch (err: any) {
+      console.warn('[findBestMatchingDataset] PG lookup warning:', err?.message || err);
+    }
   }
 
   // Fallback to local /tmp/candle_chunks cache when PostgreSQL is offline or dataset is local-only
@@ -4676,6 +4731,14 @@ async function runServerBacktestCycle(params: {
             if (exchange === 'xt') {
               await getXtSymbolsOpenApiMap();
             }
+            const skippedNormSet = new Set<string>();
+            const pushSkippedUnique = (sym: string, reason: string) => {
+              const k = (sym || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+              if (!k || skippedNormSet.has(k)) return;
+              skippedNormSet.add(k);
+              skippedSymbols.push({ symbol: sym, reason });
+            };
+
             await forEachDatasetChunkSymbol(
               datasetId,
               {
@@ -4688,14 +4751,16 @@ async function runServerBacktestCycle(params: {
                     serverBacktestState.progress.currentSymbol = msg;
                   }
                 },
+                onSkipped: (sym, reason) => {
+                  if (!isCancelled()) {
+                    pushSkippedUnique(sym, reason);
+                  }
+                },
               },
               (pair, candles) => {
                 if (isCancelled()) return;
                 if (exchange === 'xt' && isXtNonCryptoOrExcludedSymbol(pair.symbol)) {
-                  skippedSymbols.push({
-                    symbol: pair.symbol,
-                    reason: 'نماد غیرکریپتویی/سهامی XT (حذف خودکار)',
-                  });
+                  pushSkippedUnique(pair.symbol, 'نماد غیرکریپتویی/سهامی XT (حذف خودکار)');
                   return;
                 }
                 const calc = processSymbolStrategy(pair, candles);
@@ -4708,7 +4773,7 @@ async function runServerBacktestCycle(params: {
                 totalCandlesSum += candles.length;
                 savedSymbolsList.push(pair.symbol);
                 serverBacktestState.progress.current = processedSymbols;
-                serverBacktestState.progress.percent = Math.min(100, Math.round((processedSymbols / estTotalSymbols) * 100));
+                serverBacktestState.progress.percent = Math.min(100, Math.round((processedSymbols / Math.max(1, estTotalSymbols)) * 100));
                 serverBacktestState.progress.currentSymbol = pair.symbol;
               }
             );
@@ -4719,12 +4784,13 @@ async function runServerBacktestCycle(params: {
 
           if (symbols && symbols.length > 0) {
             const foundSet = new Set(savedSymbolsList.map((s) => s.toUpperCase().replace(/[^A-Z0-9]/g, '')));
+            const alreadySkipped = new Set(skippedSymbols.map((s) => s.symbol.toUpperCase().replace(/[^A-Z0-9]/g, '')));
             for (const s of symbols) {
               const clean = s.toUpperCase().replace(/[^A-Z0-9]/g, '');
-              if (!foundSet.has(clean)) {
+              if (!foundSet.has(clean) && !alreadySkipped.has(clean)) {
                 skippedSymbols.push({
                   symbol: s,
-                  reason: 'عدم وجود دیتای کندل در دیتابیس یا عدم ارائه کندل توسط صرافی XT در این تایم‌فریم',
+                  reason: 'عدم وجود دیتای کندل در دیتابیس یا عدم ارائه کندل توسط صرافی XT در این بازه زمانی',
                 });
               }
             }
@@ -5294,9 +5360,25 @@ async function computeDatasetCoverage(
     } catch {}
   }
 
+  const reqExLower = (requestedExchange || 'xt').toLowerCase();
+  if (reqExLower === 'xt') {
+    await getXtSymbolsOpenApiMap().catch(() => {});
+  }
+
+  let dbTradFiExcludedCount = 0;
+  let dbCryptoSymbolsCount = 0;
   const dbNormMap = new Map<string, string>();
   for (const s of dbSymbolsList) {
     dbNormMap.set(norm(s), s);
+    if (reqExLower === 'xt' && isXtNonCryptoOrExcludedSymbol(s)) {
+      dbTradFiExcludedCount++;
+    } else {
+      dbCryptoSymbolsCount++;
+    }
+  }
+  const rawDbCount = dbSymbolsList.length || Number(row.symbol_count || 0);
+  if (dbCryptoSymbolsCount === 0 && rawDbCount > 0 && dbSymbolsList.length === 0) {
+    dbCryptoSymbolsCount = rawDbCount;
   }
 
   const reqList = Array.isArray(requestedSymbols) && requestedSymbols.length > 0 ? requestedSymbols : [];
@@ -5316,10 +5398,17 @@ async function computeDatasetCoverage(
   }
 
   const surplusSymbols: string[] = [];
+  let surplusTradFiCount = 0;
+  let surplusCryptoCount = 0;
   for (const s of dbSymbolsList) {
     const n = norm(s);
     if (reqList.length > 0 && !reqNormSet.has(n)) {
       surplusSymbols.push(s);
+      if (reqExLower === 'xt' && isXtNonCryptoOrExcludedSymbol(s)) {
+        surplusTradFiCount++;
+      } else {
+        surplusCryptoCount++;
+      }
     }
   }
 
@@ -5368,17 +5457,21 @@ async function computeDatasetCoverage(
     ? Math.round((availableSymbols.length / reqList.length) * 100)
     : 100;
 
-  const isExchangeMatch = (row.exchange || 'xt').toLowerCase() === (requestedExchange || 'xt').toLowerCase();
+  const isExchangeMatch = (row.exchange || 'xt').toLowerCase() === reqExLower;
 
   return {
     isExchangeMatch,
     datasetExchange: (row.exchange || 'xt').toLowerCase(),
-    requestedExchange: (requestedExchange || 'xt').toLowerCase(),
+    requestedExchange: reqExLower,
     requestedSymbolsCount: reqList.length,
-    dbSymbolsCount: dbSymbolsList.length || row.symbol_count || 0,
-    availableSymbolsCount: reqList.length > 0 ? availableSymbols.length : (row.symbol_count || dbSymbolsList.length),
+    dbSymbolsCount: rawDbCount,
+    dbCryptoSymbolsCount,
+    dbTradFiExcludedCount,
+    availableSymbolsCount: reqList.length > 0 ? availableSymbols.length : dbCryptoSymbolsCount,
     missingSymbolsCount: missingSymbols.length,
     surplusSymbolsCount: surplusSymbols.length,
+    surplusTradFiCount,
+    surplusCryptoCount,
     symbolCoveragePct,
     missingSymbols: missingSymbols.slice(0, 100),
     missingSymbolsAllCount: missingSymbols.length,
@@ -5394,7 +5487,7 @@ async function computeDatasetCoverage(
     missingEarlierDays: Math.max(0, missingEarlierDays),
     missingNewerDays: Math.max(0, missingNewerDays),
     isTimeFullyCovered: (missingEarlierDays <= 0 && missingNewerDays <= 0),
-    hasDiscrepancy: (missingSymbols.length > 0 || missingEarlierDays > 0 || missingNewerDays > 0 || surplusSymbols.length > 0 || !isExchangeMatch),
+    hasDiscrepancy: (missingSymbols.length > 0 || missingEarlierDays > 0 || missingNewerDays > 0 || surplusCryptoCount > 0 || !isExchangeMatch),
   };
 }
 
@@ -5437,16 +5530,59 @@ async function handleRangeStatusQuery(params: {
   if (!matchedRow) {
     const fallbackId = explicitDatasetId || getRangeDatasetId(exchange, timeframe, startTime, endTime);
     const reqDays = (startTime && endTime && endTime > startTime) ? Math.round((endTime - startTime) / 86400000) : 90;
+    const availableDatasetsSummary: Array<{ id: string; exchange: string; timeframe: string; symbolCount: number; totalCandles: number }> = [];
+    try {
+      const initCheck = await ensureDatabaseInitialized();
+      if (initCheck.success) {
+        const otherRes = await withDbRetry(
+          () =>
+            pool.query(
+              `SELECT id, exchange, timeframe, symbol_count, total_candles
+               FROM candle_datasets
+               WHERE total_candles > 0 OR status = 'COMPLETED'
+               ORDER BY total_candles DESC, updated_at DESC
+               LIMIT 10;`
+            ),
+          1,
+          500
+        );
+        for (const r of otherRes.rows) {
+          availableDatasetsSummary.push({
+            id: r.id,
+            exchange: String(r.exchange || 'xt').toLowerCase(),
+            timeframe: String(r.timeframe || '5m'),
+            symbolCount: Number(r.symbol_count || 0),
+            totalCandles: Number(r.total_candles || 0),
+          });
+        }
+      }
+    } catch {}
+    if (availableDatasetsSummary.length === 0) {
+      for (const ld of listLocalDatasets().slice(0, 10)) {
+        if (Number(ld.total_candles || 0) > 0) {
+          availableDatasetsSummary.push({
+            id: ld.id,
+            exchange: String(ld.exchange || 'xt').toLowerCase(),
+            timeframe: String(ld.timeframe || '5m'),
+            symbolCount: Number(ld.symbol_count || 0),
+            totalCandles: Number(ld.total_candles || 0),
+          });
+        }
+      }
+    }
     return {
       success: true,
       exists: false,
       datasetId: fallbackId,
+      availableDatasetsSummary,
       coverage: {
         isExchangeMatch: true,
         requestedExchange: exchange,
         datasetExchange: exchange,
         requestedSymbolsCount: rawSymbols.length,
         dbSymbolsCount: 0,
+        dbCryptoSymbolsCount: 0,
+        dbTradFiExcludedCount: 0,
         availableSymbolsCount: 0,
         missingSymbolsCount: rawSymbols.length,
         surplusSymbolsCount: 0,
@@ -5633,6 +5769,11 @@ async function handleRangeStatusQuery(params: {
   let integrityStatus: 'OK' | 'EMPTY_CHUNKS' | 'POSSIBLE_MISMATCH' = 'OK';
   let integrityMessage = '';
 
+  const effectiveExpectedSymbols =
+    exchange === 'xt' && Number(coverage.dbCryptoSymbolsCount || 0) > 0
+      ? Number(coverage.dbCryptoSymbolsCount)
+      : reportedSymbolCount;
+
   if (chunkStatsVerified && dbChunksCount === 0 && (reportedSymbolCount > 0 || reportedTotalCandles > 0)) {
     integrityStatus = 'EMPTY_CHUNKS';
     integrityMessage = `هدر دیتابیس ${reportedSymbolCount} نماد و ${reportedTotalCandles.toLocaleString()} کندل نشان می‌دهد ولی جدول چانک‌های کندل (candle_chunks) خالی است (۰ چانک)! این دیتاست باید پاکسازی و دوباره دانلود شود.`;
@@ -5645,9 +5786,9 @@ async function handleRangeStatusQuery(params: {
   } else if (chunkStatsVerified && dbRealBytes > 0 && reportedTotalCandles > 50000 && dbRealBytes < reportedTotalCandles * 15) {
     integrityStatus = 'POSSIBLE_MISMATCH';
     integrityMessage = `حجم واقعی چانک‌های PostgreSQL (${dbRealSizeFormatted}) با تعداد کندل ثبت‌شده در هدر (${reportedTotalCandles.toLocaleString()}) همخوانی ندارد. ممیزی واقعی را اجرا کنید.`;
-  } else if (lastResultsCount > 0 && reportedSymbolCount > 20 && lastResultsCount < Math.floor(reportedSymbolCount * 0.85)) {
+  } else if (lastResultsCount > 0 && effectiveExpectedSymbols > 20 && lastResultsCount < Math.floor(effectiveExpectedSymbols * 0.85)) {
     integrityStatus = 'POSSIBLE_MISMATCH';
-    integrityMessage = `در آخرین اسکن فقط ${lastResultsCount} نماد از ${reportedSymbolCount} نماد ثبت‌شده بررسی شده است (${dbChunksCount} چانک واقعی با حجم ${dbRealSizeFormatted} در دیتابیس موجود است). برای اطمینان از سلامت چانک‌ها ممیزی واقعی را اجرا کنید.`;
+    integrityMessage = `در آخرین اسکن فقط ${lastResultsCount} نماد از ${effectiveExpectedSymbols} ارز کریپتویی موجود بررسی شده است (کل نمادهای DB: ${reportedSymbolCount}، غیرکریپتو/سهام XT: ${coverage.dbTradFiExcludedCount || 0}).`;
   }
 
   return {
@@ -7223,6 +7364,7 @@ async function forEachDatasetChunkSymbol(
     maxSymbols?: number;
     checkStop?: () => boolean;
     onProgress?: (msg: string) => void;
+    onSkipped?: (symbol: string, reason: string) => void;
   },
   onSymbol: (pair: { symbol: string; baseAsset: string; quoteAsset: string }, candles: CandleData[]) => void | Promise<void>
 ): Promise<number> {
@@ -7277,6 +7419,7 @@ async function forEachDatasetChunkSymbol(
       const rawTuples = Array.isArray(item.tuples) ? item.tuples : [];
       if (rawTuples.length < 50) {
         skippedShortRaw++;
+        options.onSkipped?.(item.symbol, `تعداد کل کندل‌های ذخیره‌شده کمتر از ۵۰ است (${rawTuples.length} کندل)`);
         continue;
       }
       let candles: CandleData[] = rawTuples.map((t: any[]) => ({
@@ -7290,6 +7433,7 @@ async function forEachDatasetChunkSymbol(
       candles = filterCandlesByMsRange(candles, options.startTime, options.endTime);
       if (candles.length < 50) {
         skippedByDateRange++;
+        options.onSkipped?.(item.symbol, `در بازه زمانی انتخابی کمتر از ۵۰ کندل دارد (${candles.length} کندل از ${rawTuples.length})`);
         continue;
       }
 
@@ -8851,7 +8995,7 @@ setInterval(async () => {
         (!dbTrade?.strategy_name && cfg.strategyId === 'strategy_4_ml_zigzag') ||
         (posRR > 0 && Math.abs(posRR - mlTargetRR) <= 0.12 && posSlPct >= Math.max(2.0, (activeMl.minSlPct ?? 3.0) - 0.6));
 
-      // Live Breakeven Protect parity for ML v7 (moves SL once when unrealized gain reaches beTriggerR)
+      // Live Breakeven Protect parity for ML v10 (moves SL once when unrealized gain reaches beTriggerR)
       if (isMlPos && mlBeTriggerR > 0 && entryP > 0 && tpP > 0 && markP > 0 && mlTargetRR > 0) {
         try {
           const initSlDist = Math.abs(tpP - entryP) / mlTargetRR;
@@ -11191,7 +11335,10 @@ async function hydrateActiveMlModelFromDatabase(): Promise<void> {
       id === 'pretrained_xt_5m_zigzag_gbdt_v3' ||
       id === 'pretrained_xt_5m_zigzag_gbdt_v4' ||
       id === 'pretrained_xt_5m_zigzag_gbdt_v5' ||
-      id === 'pretrained_xt_5m_zigzag_gbdt_v6';
+      id === 'pretrained_xt_5m_zigzag_gbdt_v6' ||
+      id === 'pretrained_xt_5m_zigzag_gbdt_v7' ||
+      id === 'pretrained_xt_5m_zigzag_gbdt_v8' ||
+      id === 'pretrained_xt_5m_zigzag_gbdt_v9';
 
     if (!initRes.success) {
       if (localStore.activeModelId && !isLegacyPretrained(localStore.activeModelId)) {
@@ -11518,7 +11665,7 @@ app.post('/api/ml/train-start', async (req, res) => {
   const body = req.body || {};
   const fallbackDs = serverBacktestState.datasetId || listLocalDatasets()[0]?.id || 'server_buffer_active';
   const datasetId: string = String(body.datasetId || fallbackDs);
-  const modelName: string = String(body.modelName || `مدل XT ZigZag v7 دوجهته (${new Date().toLocaleDateString('fa-IR')})`).slice(0, 90);
+  const modelName: string = String(body.modelName || `مدل XT ZigZag ML v10 دوجهته (${new Date().toLocaleDateString('fa-IR')})`).slice(0, 90);
   const maxChunksToScan = Math.max(20, Math.min(1000, Number(body.maxChunks ?? 1000)));
   const zigzagParams: ZigZagMlParams = {
     atrPeriod: Math.max(5, Math.min(50, Number(body.atrPeriod ?? 17))),
@@ -11532,29 +11679,28 @@ app.post('/api/ml/train-start', async (req, res) => {
     maxBreakoutAtrMultiplier: Math.max(1, Math.min(15, Number(body.maxBreakoutAtrMultiplier ?? 4))),
   };
   const slAtrMult = Math.max(1.5, Math.min(10, Number(body.slAtrMult ?? 5.5)));
-  const minSlPct = Math.max(0.5, Math.min(12.0, Number(body.minSlPct ?? 3.5)));
+  const minSlPct = Math.max(0.5, Math.min(12.0, Number(body.minSlPct ?? 4.5)));
   const hasExplicitRR = body.targetRR !== undefined && body.targetRR !== null && body.targetRR !== '' && !isNaN(Number(body.targetRR));
-  const rawTpAtrMult = Math.max(2.0, Math.min(40, Number(body.tpAtrMult ?? 7.98)));
+  const rawTpAtrMult = Math.max(2.0, Math.min(40, Number(body.tpAtrMult ?? 8.8)));
   const targetRR = hasExplicitRR
     ? Math.max(0.5, Math.min(10.0, Number(body.targetRR)))
-    : (slAtrMult > 0 ? Math.max(0.5, Math.min(10.0, rawTpAtrMult / slAtrMult)) : 1.45);
+    : (slAtrMult > 0 ? Math.max(0.5, Math.min(10.0, rawTpAtrMult / slAtrMult)) : 1.60);
   const tpAtrMult = hasExplicitRR ? Number((slAtrMult * targetRR).toFixed(2)) : rawTpAtrMult;
-  const beTriggerR = Math.max(0, Math.min(2.0, Number(body.beTriggerR ?? 0.75)));
-  const beLockR = Math.max(-0.5, Math.min(1.0, Number(body.beLockR ?? 0.20)));
-  const timeStopCandles = Math.max(20, Math.min(400, Number(body.timeStopCandles ?? 150)));
+  const beTriggerR = Math.max(0, Math.min(2.0, Number(body.beTriggerR ?? 0.45)));
+  const beLockR = Math.max(-0.5, Math.min(1.0, Number(body.beLockR ?? 0.15)));
+  const timeStopCandles = Math.max(20, Math.min(400, Number(body.timeStopCandles ?? 168)));
   const minAtrPct = Math.max(0.1, Math.min(2.0, Number(body.minAtrPct ?? 0.30)));
-  const minStretchPct = Math.max(0, Math.min(15.0, Number(body.minStretchPct ?? 0)));
-  const numTrees = Math.max(20, Math.min(120, Number(body.numTrees ?? 45)));
-  const learningRate = Math.max(0.01, Math.min(0.2, Number(body.learningRate ?? 0.025)));
-  const maxDepth = Math.max(1, Math.min(4, Number(body.maxDepth ?? 2)));
-  const l2Lambda = Math.max(100, Math.min(2000, Number(body.l2Lambda ?? 1000)));
-  const topPercent = Math.max(1, Math.min(25, Number(body.topPercent ?? 6)));
+  const minStretchPct = Math.max(0, Math.min(15.0, Number(body.minStretchPct ?? 4.75)));
+  const numTrees = Math.max(20, Math.min(200, Number(body.numTrees ?? 120)));
+  const learningRate = Math.max(0.01, Math.min(1.0, Number(body.learningRate ?? 1.0)));
+  const maxDepth = Math.max(1, Math.min(4, Number(body.maxDepth ?? 1)));
+  const l2Lambda = Math.max(60, Math.min(2000, Number(body.l2Lambda ?? 220)));
+  const topPercent = Math.max(0.5, Math.min(25, Number(body.topPercent ?? 4.0)));
   const objective: 'blended' | 'expected_r' | 'win_prob' =
     body.objective === 'expected_r' || body.objective === 'blended' || body.objective === 'win_prob'
       ? body.objective
-      : 'blended';
-  // Strategy 4 trades are ALWAYS bidirectional (Long + Short)
-  const sideFilter: 'BOTH' = 'BOTH';
+      : 'expected_r';
+  const sideFilter = 'BOTH' as const;
   const activateAfterTrain = body.activateAfterTrain !== false;
 
   mlTrainingState.isRunning = true;
@@ -11584,7 +11730,7 @@ app.post('/api/ml/train-start', async (req, res) => {
       let allChunkIndices: number[] = [];
 
       const localMeta = listLocalDatasets().find((d) => d.id === datasetId);
-      const localChunksList = readLocalDatasetChunks(datasetId);
+      const localChunkIndices = listLocalDatasetChunkIndices(datasetId);
       const initRes = await ensureDatabaseInitialized();
 
       if (datasetId === 'server_buffer_active' && SERVER_CANDLE_BUFFER.size > 0) {
@@ -11594,29 +11740,35 @@ app.post('/api/ml/train-start', async (req, res) => {
         symbolCountEst = SERVER_CANDLE_BUFFER.size;
       } else if (initRes.success) {
         try {
-          const metaRes = await pool.query(
-            `SELECT exchange, timeframe, symbol_count FROM candle_datasets WHERE id = $1 LIMIT 1`,
-            [datasetId]
+          const metaRes = await withDbRetry(() =>
+            pool.query(
+              `SELECT exchange, timeframe, symbol_count FROM candle_datasets WHERE id = $1 LIMIT 1`,
+              [datasetId]
+            )
           );
           if (metaRes.rows.length > 0) {
             exchange = metaRes.rows[0].exchange || 'xt';
             timeframe = metaRes.rows[0].timeframe || '5m';
             symbolCountEst = Number(metaRes.rows[0].symbol_count || 0);
           }
-          const idxRes = await pool.query(
-            `SELECT chunk_index FROM candle_chunks WHERE dataset_id = $1 ORDER BY chunk_index ASC`,
-            [datasetId]
+          const idxRes = await withDbRetry(() =>
+            pool.query(
+              `SELECT chunk_index FROM candle_chunks WHERE dataset_id = $1 ORDER BY chunk_index ASC`,
+              [datasetId]
+            )
           );
           allChunkIndices = idxRes.rows.map((r: any) => Number(r.chunk_index));
-        } catch {}
+        } catch (pgMetaErr: any) {
+          pushMlLog(`هشدار خواندن متادیتای دیتابیس: ${pgMetaErr?.message || ''} — بررسی کش لوکال...`);
+        }
       }
 
-      if (!useBuffer && allChunkIndices.length === 0 && localChunksList.length > 0) {
+      if (!useBuffer && allChunkIndices.length === 0 && localChunkIndices.length > 0) {
         useLocalChunks = true;
         exchange = localMeta?.exchange || exchange;
         timeframe = localMeta?.timeframe || timeframe;
         symbolCountEst = Number(localMeta?.symbol_count || 0);
-        allChunkIndices = localChunksList.map((c) => c.chunkIndex);
+        allChunkIndices = localChunkIndices;
       }
 
       if (!useBuffer && allChunkIndices.length === 0) {
@@ -11627,12 +11779,15 @@ app.post('/api/ml/train-start', async (req, res) => {
         await getXtSymbolsOpenApiMap();
       }
       const samples: MlTrainingSample[] = [];
-      const MAX_SAMPLES = 115000;
+      const MAX_SAMPLES = 120000;
 
-      const processSymbolItems = (items: any[]) => {
-        for (const item of items) {
+      const processSymbolItems = async (items: any[]) => {
+        for (let idx = 0; idx < items.length; idx++) {
+          if (mlTrainingState.shouldStop) break;
+          const item = items[idx];
+          items[idx] = null;
           mlTrainingState.symbolsProcessed++;
-          if (!Array.isArray(item.tuples) || item.tuples.length < 110) continue;
+          if (!Array.isArray(item?.tuples) || item.tuples.length < 110) continue;
           const symName = String(item.symbol || '');
           if (exchange === 'xt' && isXtNonCryptoOrExcludedSymbol(symName)) continue;
           const candles = item.tuples.map((t: number[]) => ({
@@ -11643,8 +11798,9 @@ app.post('/api/ml/train-start', async (req, res) => {
             close: t[4],
             volume: t[5],
           }));
+          item.tuples = [];
           // Adaptive tail exclusion ensures 1-month 1h/4h datasets never zero out events while preventing label truncation on 5m
-          const excludeTail = Math.min(Math.floor(candles.length * 0.18), Math.min(200, timeStopCandles + 5));
+          const excludeTail = Math.min(Math.floor(candles.length * 0.18), Math.min(225, timeStopCandles + 5));
           const evs = extractCausalZigZagEvents(candles, zigzagParams, minAtrPct, undefined, excludeTail, minStretchPct, timeframe);
           for (const ev of evs) {
             const side: 1 | -1 = ev.side === 'BUY' ? 1 : -1;
@@ -11669,12 +11825,16 @@ app.post('/api/ml/train-start', async (req, res) => {
               exitTime: sim.exitTime,
               side,
               rMultiple: sim.rMultiple,
-              features: ev.features,
+              features: ev.features instanceof Float32Array ? ev.features : Float32Array.from(ev.features),
             });
             if (samples.length >= MAX_SAMPLES) break;
           }
+          candles.length = 0;
           mlTrainingState.eventsExtracted = samples.length;
           if (samples.length >= MAX_SAMPLES) break;
+          if (idx % 2 === 1) {
+            await new Promise((r) => setImmediate(r));
+          }
         }
       };
 
@@ -11683,17 +11843,17 @@ app.post('/api/ml/train-start', async (req, res) => {
           String(a.pair.symbol).localeCompare(String(b.pair.symbol))
         );
         mlTrainingState.totalSymbolsEstimate = entries.length;
-        mlTrainingState.stage = 'در حال استخراج ۵۹ ویژگی علّی زیگزاگ از حافظه اسکن...';
+        mlTrainingState.stage = 'در حال استخراج ویژگی‌های علّی زیگزاگ از حافظه اسکن...';
         pushMlLog(`شروع پردازش ${entries.length} نماد (${timeframe}) از حافظه اسکن...`);
         for (let i = 0; i < entries.length; i++) {
           if (mlTrainingState.shouldStop) throw new Error('آموزش توسط کاربر متوقف شد.');
           const e = entries[i];
-          processSymbolItems([{
+          await processSymbolItems([{
             symbol: e.pair.symbol,
             tuples: e.candles.map((c) => [c.time, c.open, c.high, c.low, c.close, c.volume]),
           }]);
           mlTrainingState.progress = Math.min(75, Math.round(5 + ((i + 1) / entries.length) * 70));
-          if (i % 5 === 0) await new Promise((r) => setImmediate(r));
+          if (i % 4 === 0) await new Promise((r) => setImmediate(r));
           if (samples.length >= MAX_SAMPLES) break;
         }
       } else {
@@ -11723,50 +11883,67 @@ app.post('/api/ml/train-start', async (req, res) => {
           selectedChunks.length,
           Math.round((symbolCountEst || selectedChunks.length) * (selectedChunks.length / allChunkIndices.length))
         );
-        mlTrainingState.stage = 'در حال استخراج ۵۹ ویژگی علّی زیگزاگ (بدون نگاه به آینده)...';
+        mlTrainingState.stage = 'در حال استخراج جریانی ویژگی‌های علّی زیگزاگ (تک‌به‌تک و بدون فشار حافظه)...';
         pushMlLog(
-          `تعداد ${selectedChunks.length} بسته از ${allChunkIndices.length} بسته کندل ${exchange.toUpperCase()} (${timeframe}) [${useLocalChunks ? 'کش سرور' : 'PostgreSQL'}] انتخاب شد.`
+          `تعداد ${selectedChunks.length} بسته از ${allChunkIndices.length} بسته کندل ${exchange.toUpperCase()} (${timeframe}) [${useLocalChunks ? 'کش سرور' : 'PostgreSQL استریم تک‌چانک'}] انتخاب شد.`
         );
 
-        const BATCH_CHUNKS = 10;
-        for (let b = 0; b < selectedChunks.length; b += BATCH_CHUNKS) {
+        const localCachedSet = new Set(localChunkIndices);
+        let skippedBadChunks = 0;
+        for (let c = 0; c < selectedChunks.length; c++) {
           if (mlTrainingState.shouldStop) {
             throw new Error('آموزش توسط کاربر متوقف شد.');
           }
-          const batch = selectedChunks.slice(b, b + BATCH_CHUNKS);
-          if (useLocalChunks) {
-            const chunks = readLocalDatasetChunks(datasetId, batch);
-            for (const ch of chunks) {
-              if (mlTrainingState.shouldStop) break;
-              const items = [...ch.items].sort((a: any, b: any) =>
-                String(a?.symbol || '').localeCompare(String(b?.symbol || ''))
+          const chunkIdx = selectedChunks[c];
+          let rawItems: any[] | null = null;
+
+          // 1) Reuse local disk chunk if already present
+          if (useLocalChunks || localCachedSet.has(chunkIdx)) {
+            rawItems = readSingleLocalDatasetChunk(datasetId, chunkIdx);
+          }
+
+          // 2) Otherwise stream strictly ONE chunk from PostgreSQL with retry (do NOT write to /tmp tmpfs to avoid OOM!)
+          if (!rawItems && !useLocalChunks) {
+            try {
+              const chunkRow = await withDbRetry(
+                () =>
+                  pool.query(
+                    `SELECT items_json FROM candle_chunks WHERE dataset_id = $1 AND chunk_index = $2 LIMIT 1`,
+                    [datasetId, chunkIdx]
+                  ),
+                2,
+                900
               );
-              processSymbolItems(items);
-              if (samples.length >= MAX_SAMPLES) break;
-            }
-          } else {
-            const chunkRows = await pool.query(
-              `SELECT items_json FROM candle_chunks WHERE dataset_id = $1 AND chunk_index = ANY($2::int[]) ORDER BY chunk_index ASC`,
-              [datasetId, batch]
-            );
-            for (const row of chunkRows.rows) {
-              if (mlTrainingState.shouldStop) break;
-              const rawItems = typeof row.items_json === 'string' ? JSON.parse(row.items_json) : row.items_json;
-              if (!Array.isArray(rawItems)) continue;
-              const items = [...rawItems].sort((a: any, b: any) =>
-                String(a?.symbol || '').localeCompare(String(b?.symbol || ''))
-              );
-              processSymbolItems(items);
-              if (samples.length >= MAX_SAMPLES) break;
+              if (chunkRow.rows.length > 0 && chunkRow.rows[0].items_json) {
+                rawItems =
+                  typeof chunkRow.rows[0].items_json === 'string'
+                    ? JSON.parse(chunkRow.rows[0].items_json)
+                    : chunkRow.rows[0].items_json;
+              }
+            } catch (chunkErr: any) {
+              skippedBadChunks++;
+              pushMlLog(`هشدار خواندن چانک #${chunkIdx}: ${chunkErr?.message || 'خطای موقت'} (رد شد)`);
             }
           }
-          const pct = Math.min(75, Math.round(5 + ((b + batch.length) / selectedChunks.length) * 70));
+
+          if (Array.isArray(rawItems) && rawItems.length > 0) {
+            const items = [...rawItems].sort((a: any, b: any) =>
+              String(a?.symbol || '').localeCompare(String(b?.symbol || ''))
+            );
+            rawItems = null;
+            await processSymbolItems(items);
+          }
+
+          const pct = Math.min(75, Math.round(5 + ((c + 1) / selectedChunks.length) * 70));
           mlTrainingState.progress = pct;
           await new Promise((r) => setImmediate(r));
           if (samples.length >= MAX_SAMPLES) {
             pushMlLog(`سقف ایمن حافظه (${MAX_SAMPLES.toLocaleString('fa-IR')} رویداد علّی) تکمیل شد؛ ورود به مرحله آموزش درخت‌ها...`);
             break;
           }
+        }
+        if (samples.length === 0 && skippedBadChunks > 0) {
+          throw new Error('خواندن بسته‌های کندل از دیتابیس با خطا مواجه شد. لطفاً اتصال PostgreSQL را بررسی کنید.');
         }
       }
 
@@ -11813,21 +11990,29 @@ app.post('/api/ml/train-start', async (req, res) => {
       if (initRes.success) {
         try {
           if (activateAfterTrain) {
-            await pool.query(`UPDATE ml_zigzag_models SET is_active = FALSE`);
+            await withDbRetry(() => pool.query(`UPDATE ml_zigzag_models SET is_active = FALSE`));
           }
-          await pool.query(
-            `INSERT INTO ml_zigzag_models (id, name, exchange, timeframe, dataset_id, is_active, model_json, metrics_json, created_at, updated_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW(), NOW())`,
-            [
-              trained.id,
-              trained.name,
-              trained.exchange,
-              trained.timeframe,
-              trained.datasetId,
-              activateAfterTrain,
-              JSON.stringify(trained),
-              JSON.stringify(trained.metrics),
-            ]
+          await withDbRetry(() =>
+            pool.query(
+              `INSERT INTO ml_zigzag_models (id, name, exchange, timeframe, dataset_id, is_active, model_json, metrics_json, created_at, updated_at)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW(), NOW())
+               ON CONFLICT (id) DO UPDATE SET
+                 name = EXCLUDED.name,
+                 is_active = EXCLUDED.is_active,
+                 model_json = EXCLUDED.model_json,
+                 metrics_json = EXCLUDED.metrics_json,
+                 updated_at = NOW()`,
+              [
+                trained.id,
+                trained.name,
+                trained.exchange,
+                trained.timeframe,
+                trained.datasetId,
+                activateAfterTrain,
+                JSON.stringify(trained),
+                JSON.stringify(trained.metrics),
+              ]
+            )
           );
         } catch (pgSaveErr: any) {
           pushMlLog(`مدل در حافظه محلی ذخیره شد (PostgreSQL در دسترس نبود: ${pgSaveErr?.message || ''}).`);

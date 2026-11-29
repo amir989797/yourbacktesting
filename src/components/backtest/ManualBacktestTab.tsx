@@ -169,6 +169,7 @@ export interface ManualBacktestTabProps {
   isCheckingRange?: boolean;
   onSelectPairAndClose?: (pair: any) => void;
   selectedExchange?: 'xt' | 'binance';
+  onSelectExchange?: (exchange: 'xt' | 'binance') => void;
   onOpenRescanChoiceModal?: () => void;
   handleStartIncrementalScan?: () => void;
   skippedSymbols?: { symbol: string; reason: string }[];
@@ -183,6 +184,7 @@ export const ManualBacktestTab: React.FC<ManualBacktestTabProps> = ({
   isCheckingRange,
   selectedAllowedSymbols = [],
   selectedExchange = 'xt',
+  onSelectExchange,
   onOpenRescanChoiceModal,
   handleStartIncrementalScan,
   skippedSymbols = [],
@@ -1092,13 +1094,37 @@ export const ManualBacktestTab: React.FC<ManualBacktestTabProps> = ({
                     <span className="text-gray-300 text-xs font-medium">در حال تطابق هوشمند بازه زمانی و نمادها با دیتابیس PostgreSQL...</span>
                   </div>
                 ) : (
-                  <div className="flex items-center justify-between gap-2 p-2.5 bg-[#0f141f] border border-[#232d3f] rounded-xl text-xs text-gray-300 w-full">
+                  <div className="flex flex-col gap-2 p-2.5 bg-[#0f141f] border border-[#232d3f] rounded-xl text-xs text-gray-300 w-full">
                     <div className="flex items-center gap-2">
                       <Database className="w-4 h-4 text-gray-400 shrink-0" />
                       <span>
                         هنوز دیتایی برای صرافی <strong className="text-amber-300">{selectedExchange.toUpperCase()}</strong> در تایم‌فریم <strong className="text-cyan-300">{timeframe}</strong> در دیتابیس موجود نیست. با اولین اسکن، کندل‌ها به صورت خودکار در PostgreSQL ذخیره خواهند شد.
                       </span>
                     </div>
+                    {Array.isArray(rangeStatus?.availableDatasetsSummary) && rangeStatus.availableDatasetsSummary.length > 0 && (
+                      <div className="flex items-center flex-wrap gap-1.5 pr-6 text-[11px] text-emerald-300">
+                        <span className="text-gray-400">دیتاست‌های موجود در دیتابیس:</span>
+                        {rangeStatus.availableDatasetsSummary.slice(0, 4).map((ds: any) => (
+                          <button
+                            key={ds.id}
+                            type="button"
+                            onClick={() => {
+                              const dsEx = String(ds.exchange || '').toLowerCase();
+                              if ((dsEx === 'xt' || dsEx === 'binance') && dsEx !== selectedExchange) {
+                                onSelectExchange?.(dsEx);
+                              }
+                              if (ds.timeframe && ds.timeframe !== timeframe) {
+                                setTimeframe(ds.timeframe as Timeframe);
+                              }
+                            }}
+                            className="px-2 py-0.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-200 font-mono text-[10px] cursor-pointer transition-colors"
+                            title="کلیک برای تغییر به تایم‌فریم این دیتاست"
+                          >
+                            {String(ds.exchange || 'XT').toUpperCase()} {ds.timeframe} ({ds.symbolCount} نماد · {Number(ds.totalCandles || 0).toLocaleString()} کندل)
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -1162,10 +1188,12 @@ export const ManualBacktestTab: React.FC<ManualBacktestTabProps> = ({
                           )}
                           <span className="font-sans font-bold">دیتابیس PostgreSQL :</span>
                           <span className="font-bold text-white font-mono">
-                            {displaySymbols} نماد
+                            {Number(cov?.dbTradFiExcludedCount || 0) > 0 && Number(cov?.dbCryptoSymbolsCount || 0) > 0
+                              ? `${cov.dbCryptoSymbolsCount} ارز کریپتو`
+                              : `${displaySymbols} نماد`}
                           </span>
                           <span className="font-mono opacity-95">
-                            ({displayCandles.toLocaleString()} کندل{realSize ? ` · ${realSize}` : ''}{dbDays > 0 ? ` · ${dbDays} روز` : ''}{dbChunks !== null ? ` · ${dbChunks} چانک` : ''})
+                            ({Number(cov?.dbTradFiExcludedCount || 0) > 0 ? `کل DB: ${displaySymbols} · ${cov.dbTradFiExcludedCount} غیرکریپتو XT · ` : ''}{displayCandles.toLocaleString()} کندل{realSize ? ` · ${realSize}` : ''}{dbDays > 0 ? ` · ${dbDays} روز` : ''}{dbChunks !== null ? ` · ${dbChunks} چانک` : ''})
                           </span>
                           {isCritical && (
                             <span className="px-1.5 py-0.5 rounded bg-rose-500/30 border border-rose-400/50 text-rose-100 text-[10px] font-sans font-extrabold">
@@ -1370,6 +1398,14 @@ export const ManualBacktestTab: React.FC<ManualBacktestTabProps> = ({
                       <span className="text-base font-extrabold text-white font-mono">{totalScanned}</span>
                       <span className="text-[10px] text-emerald-400 font-mono">({profitableCount} سودده)</span>
                     </div>
+                    {(Number(rangeStatus?.dataset?.symbolCount || 0) > totalScanned || skippedSymbols.length > 0) && (
+                      <span className="text-[9px] text-gray-400 font-mono block mt-0.5 leading-tight">
+                        {Number(rangeStatus?.coverage?.dbTradFiExcludedCount || 0) > 0
+                          ? `کل DB: ${rangeStatus?.dataset?.symbolCount} (${rangeStatus?.coverage?.dbTradFiExcludedCount} غیرکریپتو XT)`
+                          : (Number(rangeStatus?.dataset?.symbolCount || 0) > totalScanned ? `از ${rangeStatus?.dataset?.symbolCount} نماد DB` : '')}
+                        {skippedSymbols.length > 0 ? ` · ${skippedSymbols.length} ردشده` : ''}
+                      </span>
+                    )}
                   </div>
 
                   <div className="p-2.5 rounded-xl bg-[#141924] border border-[#263143]">

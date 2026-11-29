@@ -327,10 +327,12 @@ export const BacktestScannerModal: React.FC<BacktestScannerModalProps> = ({
     return DEFAULT_POPULAR_WATCHLIST;
   });
 
-  // بارگذاری ارزهای مجاز ذخیره‌شده از دیتابیس برای صرافی انتخابی
+  // بارگذاری ارزهای مجاز ذخیره‌شده از دیتابیس برای صرافی انتخابی (در مرورگر جدید، بارگذاری تمام نمادهای کریپتویی فعال به جای لیست محدود ۲۰تایی)
   useEffect(() => {
+    let cancelled = false;
     loadAllowedPairsFromFirestore(currentUser || 'amir', selectedExchange)
-      .then((loaded) => {
+      .then(async (loaded) => {
+        if (cancelled) return;
         if (loaded && loaded.length > 0) {
           const clean = loaded.filter((s) => !isXtExcludedSymbol(s));
           setSelectedAllowedSymbols(clean);
@@ -338,9 +340,41 @@ export const BacktestScannerModal: React.FC<BacktestScannerModalProps> = ({
             exchange: selectedExchange,
             symbols: clean,
           });
+          return;
+        }
+        let hasLocalSaved = false;
+        try {
+          hasLocalSaved = Boolean(
+            localStorage.getItem('backtest_selected_allowed_symbols') ||
+            localStorage.getItem(`backtest_selected_allowed_symbols_${selectedExchange}`) ||
+            localStorage.getItem('livetrade_selected_symbols')
+          );
+        } catch {}
+        if (!hasLocalSaved) {
+          try {
+            const res = await fetch(`/api/market/pairs?exchange=${selectedExchange}`);
+            const data = await res.json();
+            if (!cancelled && data?.success && Array.isArray(data.pairs) && data.pairs.length > 0) {
+              let pairsList = data.pairs;
+              if (selectedExchange === 'xt') {
+                pairsList = pairsList.filter((p: any) => p.isApiSupported !== false && p.isOpenApi !== false && p.tradeSwitch !== false);
+              }
+              const allSyms = pairsList.map((p: any) => p.symbol).filter((s: string) => !isXtExcludedSymbol(s));
+              if (allSyms.length > 0) {
+                setSelectedAllowedSymbols(allSyms);
+                checkCurrentRangeStatusRef.current?.({
+                  exchange: selectedExchange,
+                  symbols: allSyms,
+                });
+              }
+            }
+          } catch {}
         }
       })
       .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
   }, [currentUser, selectedExchange]);
 
   const handleSaveAllowedSymbols = (symbols: string[]) => {
@@ -418,7 +452,7 @@ export const BacktestScannerModal: React.FC<BacktestScannerModalProps> = ({
       const saved = localStorage.getItem('backtest_estimated_candles');
       if (saved) return Number(saved);
     } catch {}
-    return 2880;
+    return 8640;
   });
 
   const checkCurrentRangeStatusRef = useRef<((overrides?: any) => Promise<void>) | null>(null);
@@ -507,8 +541,16 @@ export const BacktestScannerModal: React.FC<BacktestScannerModalProps> = ({
     allTrades?: StrategyTrade[] | null;
     skippedSymbols?: { symbol: string; reason: string }[] | null;
     requestedSymbolsCount?: number | null;
+    availableDatasetsSummary?: Array<{
+      id: string;
+      exchange: string;
+      timeframe: string;
+      symbolCount: number;
+      totalCandles: number;
+    }>;
   }
   const [rangeStatus, setRangeStatus] = useState<RangeStatusData | null>(null);
+  const rangeStatusSeqRef = useRef<number>(0);
   const [skippedSymbols, setSkippedSymbols] = useState<{ symbol: string; reason: string }[]>([]);
   const [isCheckingRange, setIsCheckingRange] = useState<boolean>(false);
   const [isRescanPromptOpen, setIsRescanPromptOpen] = useState<boolean>(false);
@@ -1047,6 +1089,7 @@ export const BacktestScannerModal: React.FC<BacktestScannerModalProps> = ({
     datasetId?: string | null;
     symbols?: string[];
   }) => {
+    const reqSeq = ++rangeStatusSeqRef.current;
     setIsCheckingRange(true);
     try {
       const targetStart = overrides?.startTime !== undefined ? overrides.startTime : timeRangeStartMs;
@@ -1074,6 +1117,8 @@ export const BacktestScannerModal: React.FC<BacktestScannerModalProps> = ({
         }),
       });
       const data = await res.json();
+      // Ignore stale out-of-order responses from earlier concurrent checks
+      if (reqSeq !== rangeStatusSeqRef.current) return;
       if (data && data.success) {
         setRangeStatus(data);
         if (data.exists && data.dataset) {
@@ -1081,7 +1126,7 @@ export const BacktestScannerModal: React.FC<BacktestScannerModalProps> = ({
           if (matchedId) {
             setActiveSessionDatasetId((prev) => (prev !== matchedId ? matchedId : prev));
           }
-          const availableCount = data.coverage?.availableSymbolsCount || data.dataset.symbolCount || 0;
+          const availableCount = data.coverage?.availableSymbolsCount || data.coverage?.dbCryptoSymbolsCount || data.dataset.symbolCount || 0;
           setCachedCount(availableCount);
 
           if (!isScanningRef.current && Array.isArray(data.results) && data.results.length > 0) {
@@ -1133,7 +1178,9 @@ export const BacktestScannerModal: React.FC<BacktestScannerModalProps> = ({
     } catch (err) {
       console.warn('Range status check failed:', err);
     } finally {
-      setIsCheckingRange(false);
+      if (reqSeq === rangeStatusSeqRef.current) {
+        setIsCheckingRange(false);
+      }
     }
   }, [selectedExchange, timeframe, timeRangeStartMs, timeRangeEndMs, selectedAllowedSymbols, activeSessionDatasetId]);
 
@@ -1236,7 +1283,7 @@ export const BacktestScannerModal: React.FC<BacktestScannerModalProps> = ({
 
   useEffect(() => {
     checkCurrentRangeStatus();
-  }, [selectedExchange, timeframe, timeRangeStartMs, timeRangeEndMs]);
+  }, [isOpen, selectedExchange, timeframe, timeRangeStartMs, timeRangeEndMs]);
 
   const hasSyncedDatasetIdRef = useRef<string | null>(null);
   const wasScanningRef = useRef<boolean>(false);
@@ -1377,6 +1424,9 @@ export const BacktestScannerModal: React.FC<BacktestScannerModalProps> = ({
             if (Array.isArray(st.results) && st.results.length > 0) {
               setResults(st.results);
             }
+            if (Array.isArray(st.skippedSymbols) && st.skippedSymbols.length > 0) {
+              setSkippedSymbols(st.skippedSymbols);
+            }
             if ((st.allTradesCount || 0) > 0) {
               try {
                 const fullTradesRes = await fetch('/api/backtest/status?includeTrades=true');
@@ -1466,7 +1516,7 @@ export const BacktestScannerModal: React.FC<BacktestScannerModalProps> = ({
     const missingCount = rangeStatus?.coverage?.missingSymbolsCount || 0;
     setProgress({
       current: 0,
-      total: targetSymbols.length > 0 ? targetSymbols.length : (rangeStatus?.dataset?.symbolCount || 771),
+      total: targetSymbols.length > 0 ? targetSymbols.length : (rangeStatus?.coverage?.dbCryptoSymbolsCount || rangeStatus?.dataset?.symbolCount || 497),
       currentSymbol: effectiveScanMode === 'incremental'
         ? `در حال آماده‌سازی دانلود تکمیلی ${missingCount > 0 ? missingCount : ''} نماد کسری...`
         : (effectiveScanMode === 'full'
@@ -4084,7 +4134,9 @@ export const BacktestScannerModal: React.FC<BacktestScannerModalProps> = ({
                 type="button"
                 onClick={() => {
                   setSelectedExchange('xt');
+                  setActiveSessionDatasetId(null);
                   onSelectExchange?.('xt');
+                  checkCurrentRangeStatusRef.current?.({ exchange: 'xt', datasetId: null });
                 }}
                 className={`px-2.5 py-1 rounded-lg font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
                   selectedExchange === 'xt'
@@ -4101,7 +4153,9 @@ export const BacktestScannerModal: React.FC<BacktestScannerModalProps> = ({
                 type="button"
                 onClick={() => {
                   setSelectedExchange('binance');
+                  setActiveSessionDatasetId(null);
                   onSelectExchange?.('binance');
+                  checkCurrentRangeStatusRef.current?.({ exchange: 'binance', datasetId: null });
                 }}
                 className={`px-2.5 py-1 rounded-lg font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
                   selectedExchange === 'binance'
@@ -4367,6 +4421,12 @@ export const BacktestScannerModal: React.FC<BacktestScannerModalProps> = ({
             isChartDragging={isChartDragging}
             onSelectPairAndClose={onSelectPairAndClose}
             selectedExchange={selectedExchange}
+            onSelectExchange={(ex) => {
+              setSelectedExchange(ex);
+              setActiveSessionDatasetId(null);
+              onSelectExchange?.(ex);
+              checkCurrentRangeStatusRef.current?.({ exchange: ex, datasetId: null });
+            }}
             onOpenRescanChoiceModal={() => {
               setDatasetAuditError(null);
               setIsRescanPromptOpen(true);
@@ -4747,6 +4807,11 @@ export const BacktestScannerModal: React.FC<BacktestScannerModalProps> = ({
                       <span className="text-white font-extrabold font-mono text-sm">
                         {(ds?.symbolCount ?? cachedCount ?? 0).toLocaleString()} نماد
                       </span>
+                      {typeof rangeStatus?.coverage?.dbTradFiExcludedCount === 'number' && rangeStatus.coverage.dbTradFiExcludedCount > 0 && (
+                        <span className="text-[10px] text-emerald-300/90 block mt-0.5 font-mono">
+                          {rangeStatus.coverage.dbCryptoSymbolsCount} کریپتو · {rangeStatus.coverage.dbTradFiExcludedCount} غیرکریپتو XT
+                        </span>
+                      )}
                       {typeof ds?.lastResultsCount === 'number' && ds.lastResultsCount > 0 && (
                         <span className="text-[10px] text-gray-400 block mt-0.5 font-mono">
                           آخرین اسکن: {ds.lastResultsCount} ارز

@@ -1,21 +1,20 @@
 import { registerDefaultMlModelFactory, type ZigZagMlModel } from './zigzagMlEngine';
 
-// Verified v7 Microstructure Regime-Gated Dual-Side Champion Model (Structural 3.5 ATR ZigZag + 59 Causal Features + Breakeven Protect):
-// - Trained on 172 diverse pure-crypto XT.COM USDT perpetuals over 90 days (4.47M real 5m candles; TradFi/Stocks excluded)
-// - New causal feature f[58] (dist_to_24h_extreme_atr) + Short Blow-Off Exhaustion Gate + Long Golden-Cross Pullback Gate + BE Trigger 0.75R -> Lock +0.2R
-// - Verified EXACT runStrategy4MlBacktest (1% compounding on $10,000, XT 0.06%+0.06% fees + 0.04% SL slippage, strict eTime > lastExitTime):
-//   * Full 90D 1-POS: 199tr (L:23 WR 78.3% PF 5.08 | S:176 WR 64.8% PF 1.61) WR 66.3% / PF 1.75 / $5131.83 / DD 5.2%
-//   * Untouched OOS 1-POS: 48tr WR 64.6% / PF 1.66 / $948 / DD 3.6%
-//   * Unseen Coins 90D 1-POS: 88tr WR 52.3% / PF 0.96 / $-126.43 / DD 5.9%
-//   * Full 90D Multi-POS: 599tr WR 63.1% / PF 1.45 / $11858.37
+// Verified v10 Bidirectional Dual-Side Monotonic Additive Quantile-Stump Champion Model:
+// - Trained on ALL 497 active pure-crypto XT.COM USDT perpetuals over 90 days (ZERO coin filtering; TradFi/Stocks excluded)
+// - Bidirectional (sideFilter='BOTH'): Separate Long & Short monotonic quantile-stump ensembles routed by f[34] with Val quantile alignment
+// - minStretchPct=4.75%, SL=max(4.5%, 5.5*ATR), R:R=1.60, BE Trigger 0.45R -> Lock +0.15R, Time-Stop 168 bars (14h), L2=220, Top 4.0%
+// - Full 90D 1-Pos: 184tr (66L/118S) WR:69.0% PF:1.57 Net:+28.8R DD:5.4R | Multi-Pos: 408tr WR:72.8% PF:1.83
+// - Live 1M Backtest (497 coins): Multi 97tr (39L/58S) WR:73.2% PF:1.78 | 1-Pos 57tr (22L/35S) WR:73.7% PF:1.66
+// - Strict zero-leakage 45% Train / 25% Validation / 30% Untouched OOS + 20% Unseen-Coins holdout
 export const PRETRAINED_XT_5M_ML_MODEL: ZigZagMlModel = {
-  "id": "pretrained_xt_5m_zigzag_gbdt_v7",
-  "name": "XT.COM 5m ZigZag GBDT v7 (دوجهته لانگ+شورت)",
-  "version": 7,
+  "id": "pretrained_xt_5m_zigzag_gbdt_v10",
+  "name": "XT.COM 5m ZigZag ML v10 دوجهته (تمام ارزها)",
+  "version": 10,
   "exchange": "xt",
   "timeframe": "5m",
-  "datasetId": "xt_5m_pure_crypto_90d_172c",
-  "createdAt": "2026-11-28T00:18:08.945Z",
+  "datasetId": "xt_5m_pure_crypto_90d_all_497c",
+  "createdAt": "2026-11-28T23:44:28.315Z",
   "zigzagParams": {
     "atrPeriod": 17,
     "minCandles": 4,
@@ -28,22 +27,22 @@ export const PRETRAINED_XT_5M_ML_MODEL: ZigZagMlModel = {
     "maxBreakoutAtrMultiplier": 4
   },
   "slAtrMult": 5.5,
-  "minSlPct": 3.5,
-  "tpAtrMult": 7.97,
-  "targetRR": 1.45,
-  "beTriggerR": 0.75,
-  "beLockR": 0.2,
-  "timeStopCandles": 150,
+  "minSlPct": 4.5,
+  "tpAtrMult": 8.8,
+  "targetRR": 1.6,
+  "beTriggerR": 0.45,
+  "beLockR": 0.15,
+  "timeStopCandles": 168,
   "minAtrPct": 0.3,
-  "minStretchPct": 0,
+  "minStretchPct": 4.75,
   "baseScore": 0,
-  "learningRate": 0.025,
-  "maxDepth": 2,
-  "l2Lambda": 1000,
-  "objective": "blended",
+  "learningRate": 1,
+  "maxDepth": 1,
+  "l2Lambda": 220,
+  "objective": "expected_r",
   "sideFilter": "BOTH",
-  "scoreThreshold": 0.22763,
-  "topPercent": 6,
+  "scoreThreshold": 0.0459,
+  "topPercent": 4,
   "featureNames": [
     "atrPct",
     "confirmDistAtr",
@@ -109,94 +108,48 @@ export const PRETRAINED_XT_5M_ML_MODEL: ZigZagMlModel = {
     {
       "isLeaf": false,
       "v": 0,
-      "f": 41,
-      "th": 5,
+      "f": 34,
+      "th": 0.5,
       "l": {
         "isLeaf": true,
-        "v": -800
+        "v": 0.01136
+      },
+      "r": {
+        "isLeaf": true,
+        "v": 0.00867
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 18,
+        "th": 0.67359,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00027
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00006
+        }
       },
       "r": {
         "isLeaf": false,
         "v": 0,
-        "f": 34,
-        "th": 0.5,
+        "f": 39,
+        "th": 0.7432,
         "l": {
-          "isLeaf": false,
-          "v": 0,
-          "f": 57,
-          "th": -3.2,
-          "l": {
-            "isLeaf": false,
-            "v": 0,
-            "f": 44,
-            "th": 0.25,
-            "l": {
-              "isLeaf": false,
-              "v": 0,
-              "f": 58,
-              "th": 1,
-              "l": {
-                "isLeaf": true,
-                "v": 9.31125
-              },
-              "r": {
-                "isLeaf": true,
-                "v": -800
-              }
-            },
-            "r": {
-              "isLeaf": true,
-              "v": -800
-            }
-          },
-          "r": {
-            "isLeaf": true,
-            "v": -800
-          }
+          "isLeaf": true,
+          "v": -0.0006
         },
         "r": {
-          "isLeaf": false,
-          "v": 0,
-          "f": 54,
-          "th": 0.5,
-          "l": {
-            "isLeaf": true,
-            "v": -800
-          },
-          "r": {
-            "isLeaf": false,
-            "v": 0,
-            "f": 27,
-            "th": 1,
-            "l": {
-              "isLeaf": true,
-              "v": -800
-            },
-            "r": {
-              "isLeaf": false,
-              "v": 0,
-              "f": 50,
-              "th": -0.000001,
-              "l": {
-                "isLeaf": false,
-                "v": 0,
-                "f": 58,
-                "th": 2,
-                "l": {
-                  "isLeaf": true,
-                  "v": 9.2209
-                },
-                "r": {
-                  "isLeaf": true,
-                  "v": -800
-                }
-              },
-              "r": {
-                "isLeaf": true,
-                "v": -800
-              }
-            }
-          }
+          "isLeaf": true,
+          "v": 0.00018
         }
       }
     },
@@ -208,49 +161,29 @@ export const PRETRAINED_XT_5M_ML_MODEL: ZigZagMlModel = {
       "l": {
         "isLeaf": false,
         "v": 0,
-        "f": 15,
-        "th": 1.4717,
+        "f": 18,
+        "th": 0.90903,
         "l": {
-          "isLeaf": false,
-          "v": -0.01249,
-          "f": 10,
-          "th": 0.62339,
-          "l": {
-            "isLeaf": true,
-            "v": -0.01747
-          },
-          "r": {
-            "isLeaf": true,
-            "v": 0.00499
-          }
+          "isLeaf": true,
+          "v": -0.00029
         },
         "r": {
-          "isLeaf": false,
-          "v": 0.01308,
-          "f": 40,
-          "th": 0.9898,
-          "l": {
-            "isLeaf": true,
-            "v": 0.01993
-          },
-          "r": {
-            "isLeaf": true,
-            "v": -0.00671
-          }
+          "isLeaf": true,
+          "v": 0.00012
         }
       },
       "r": {
         "isLeaf": false,
         "v": 0,
-        "f": 50,
-        "th": -0.89517,
+        "f": 39,
+        "th": 1.25049,
         "l": {
           "isLeaf": true,
-          "v": 0.00649
+          "v": -0.00065
         },
         "r": {
           "isLeaf": true,
-          "v": -0.00661
+          "v": 0.00039
         }
       }
     },
@@ -261,50 +194,30 @@ export const PRETRAINED_XT_5M_ML_MODEL: ZigZagMlModel = {
       "th": 0.5,
       "l": {
         "isLeaf": false,
-        "v": 0.00001,
-        "f": 19,
-        "th": 1.76071,
+        "v": 0,
+        "f": 18,
+        "th": 1.49095,
         "l": {
-          "isLeaf": false,
-          "v": 0.01136,
-          "f": 40,
-          "th": 0.98734,
-          "l": {
-            "isLeaf": true,
-            "v": 0.0167
-          },
-          "r": {
-            "isLeaf": true,
-            "v": -0.00485
-          }
+          "isLeaf": true,
+          "v": -0.00037
         },
         "r": {
-          "isLeaf": false,
-          "v": -0.01172,
-          "f": 10,
-          "th": 0.51504,
-          "l": {
-            "isLeaf": true,
-            "v": -0.01472
-          },
-          "r": {
-            "isLeaf": true,
-            "v": 0.00292
-          }
+          "isLeaf": true,
+          "v": 0.00035
         }
       },
       "r": {
         "isLeaf": false,
         "v": 0,
-        "f": 50,
-        "th": -0.89517,
+        "f": 39,
+        "th": 2.39426,
         "l": {
           "isLeaf": true,
-          "v": 0.00648
+          "v": -0.0019
         },
         "r": {
           "isLeaf": true,
-          "v": -0.00661
+          "v": 0.00212
         }
       }
     },
@@ -315,104 +228,30 @@ export const PRETRAINED_XT_5M_ML_MODEL: ZigZagMlModel = {
       "th": 0.5,
       "l": {
         "isLeaf": false,
-        "v": 0.00002,
-        "f": 15,
-        "th": 1.4717,
-        "l": {
-          "isLeaf": false,
-          "v": -0.01243,
-          "f": 19,
-          "th": 0.88961,
-          "l": {
-            "isLeaf": true,
-            "v": 0.0045
-          },
-          "r": {
-            "isLeaf": true,
-            "v": -0.01694
-          }
-        },
-        "r": {
-          "isLeaf": false,
-          "v": 0.01305,
-          "f": 1,
-          "th": 0.21082,
-          "l": {
-            "isLeaf": true,
-            "v": -0.00635
-          },
-          "r": {
-            "isLeaf": true,
-            "v": 0.0197
-          }
-        }
-      },
-      "r": {
-        "isLeaf": false,
-        "v": -0.00001,
-        "f": 9,
-        "th": 8.6814,
+        "v": 0,
+        "f": 18,
+        "th": 1.89327,
         "l": {
           "isLeaf": true,
-          "v": 0.0055
+          "v": -0.00048
         },
         "r": {
           "isLeaf": true,
-          "v": -0.00544
-        }
-      }
-    },
-    {
-      "isLeaf": false,
-      "v": 0,
-      "f": 34,
-      "th": 0.5,
-      "l": {
-        "isLeaf": false,
-        "v": 0.00003,
-        "f": 15,
-        "th": 1.4717,
-        "l": {
-          "isLeaf": false,
-          "v": -0.01239,
-          "f": 19,
-          "th": 0.88961,
-          "l": {
-            "isLeaf": true,
-            "v": 0.0045
-          },
-          "r": {
-            "isLeaf": true,
-            "v": -0.01689
-          }
-        },
-        "r": {
-          "isLeaf": false,
-          "v": 0.01302,
-          "f": 1,
-          "th": 0.21082,
-          "l": {
-            "isLeaf": true,
-            "v": -0.00634
-          },
-          "r": {
-            "isLeaf": true,
-            "v": 0.01966
-          }
+          "v": 0.00068
         }
       },
       "r": {
         "isLeaf": false,
         "v": 0,
-        "f": 50,
-        "th": -0.89517,
+        "f": 39,
+        "th": 6.02373,
         "l": {
           "isLeaf": true,
-          "v": 0.00648
+          "v": -0.00095
         },
         "r": {
           "isLeaf": true,
-          "v": -0.0066
+          "v": 0.00191
         }
       }
     },
@@ -423,50 +262,30 @@ export const PRETRAINED_XT_5M_ML_MODEL: ZigZagMlModel = {
       "th": 0.5,
       "l": {
         "isLeaf": false,
-        "v": 0.00005,
-        "f": 19,
-        "th": 1.76071,
+        "v": 0,
+        "f": 18,
+        "th": 2.56045,
         "l": {
-          "isLeaf": false,
-          "v": 0.01132,
-          "f": 40,
-          "th": 0.98734,
-          "l": {
-            "isLeaf": true,
-            "v": 0.01663
-          },
-          "r": {
-            "isLeaf": true,
-            "v": -0.00483
-          }
+          "isLeaf": true,
+          "v": -0.00035
         },
         "r": {
-          "isLeaf": false,
-          "v": -0.01164,
-          "f": 51,
-          "th": 7.91365,
-          "l": {
-            "isLeaf": true,
-            "v": -0.01462
-          },
-          "r": {
-            "isLeaf": true,
-            "v": 0.00248
-          }
+          "isLeaf": true,
+          "v": 0.0008
         }
       },
       "r": {
         "isLeaf": false,
-        "v": -0.00001,
-        "f": 50,
-        "th": -0.89517,
+        "v": 0,
+        "f": 39,
+        "th": 10,
         "l": {
           "isLeaf": true,
-          "v": 0.00647
+          "v": 0
         },
         "r": {
           "isLeaf": true,
-          "v": -0.0066
+          "v": 0
         }
       }
     },
@@ -477,50 +296,30 @@ export const PRETRAINED_XT_5M_ML_MODEL: ZigZagMlModel = {
       "th": 0.5,
       "l": {
         "isLeaf": false,
-        "v": 0.00004,
-        "f": 15,
-        "th": 1.4717,
+        "v": 0,
+        "f": 18,
+        "th": 3.8722,
         "l": {
-          "isLeaf": false,
-          "v": -0.01234,
-          "f": 19,
-          "th": 0.88961,
-          "l": {
-            "isLeaf": true,
-            "v": 0.00449
-          },
-          "r": {
-            "isLeaf": true,
-            "v": -0.01683
-          }
+          "isLeaf": true,
+          "v": -0.00079
         },
         "r": {
-          "isLeaf": false,
-          "v": 0.01298,
-          "f": 40,
-          "th": 0.9898,
-          "l": {
-            "isLeaf": true,
-            "v": 0.0198
-          },
-          "r": {
-            "isLeaf": true,
-            "v": -0.00668
-          }
+          "isLeaf": true,
+          "v": 0.00313
         }
       },
       "r": {
         "isLeaf": false,
-        "v": -0.00001,
-        "f": 50,
-        "th": -0.89517,
+        "v": 0,
+        "f": 0,
+        "th": 0.54191,
         "l": {
           "isLeaf": true,
-          "v": 0.00647
+          "v": -0.00189
         },
         "r": {
           "isLeaf": true,
-          "v": -0.0066
+          "v": 0.00044
         }
       }
     },
@@ -531,50 +330,30 @@ export const PRETRAINED_XT_5M_ML_MODEL: ZigZagMlModel = {
       "th": 0.5,
       "l": {
         "isLeaf": false,
-        "v": 0.00006,
-        "f": 15,
-        "th": 1.4717,
+        "v": 0,
+        "f": 28,
+        "th": 3.48389,
         "l": {
-          "isLeaf": false,
-          "v": -0.0123,
-          "f": 10,
-          "th": 0.62339,
-          "l": {
-            "isLeaf": true,
-            "v": -0.01729
-          },
-          "r": {
-            "isLeaf": true,
-            "v": 0.00501
-          }
+          "isLeaf": true,
+          "v": -0.00053
         },
         "r": {
-          "isLeaf": false,
-          "v": 0.01295,
-          "f": 1,
-          "th": 0.21082,
-          "l": {
-            "isLeaf": true,
-            "v": -0.00633
-          },
-          "r": {
-            "isLeaf": true,
-            "v": 0.01958
-          }
+          "isLeaf": true,
+          "v": 0.00012
         }
       },
       "r": {
         "isLeaf": false,
-        "v": -0.00001,
-        "f": 50,
-        "th": -0.89517,
+        "v": 0,
+        "f": 0,
+        "th": 0.63734,
         "l": {
           "isLeaf": true,
-          "v": 0.00646
+          "v": -0.00038
         },
         "r": {
           "isLeaf": true,
-          "v": -0.0066
+          "v": 0.00014
         }
       }
     },
@@ -585,50 +364,30 @@ export const PRETRAINED_XT_5M_ML_MODEL: ZigZagMlModel = {
       "th": 0.5,
       "l": {
         "isLeaf": false,
-        "v": 0.00007,
-        "f": 15,
-        "th": 1.4717,
+        "v": 0,
+        "f": 28,
+        "th": 4.81447,
         "l": {
-          "isLeaf": false,
-          "v": -0.01225,
-          "f": 10,
-          "th": 0.62339,
-          "l": {
-            "isLeaf": true,
-            "v": -0.01724
-          },
-          "r": {
-            "isLeaf": true,
-            "v": 0.005
-          }
+          "isLeaf": true,
+          "v": -0.00033
         },
         "r": {
-          "isLeaf": false,
-          "v": 0.01292,
-          "f": 40,
-          "th": 0.9898,
-          "l": {
-            "isLeaf": true,
-            "v": 0.01973
-          },
-          "r": {
-            "isLeaf": true,
-            "v": -0.00667
-          }
+          "isLeaf": true,
+          "v": 0.00013
         }
       },
       "r": {
         "isLeaf": false,
-        "v": -0.00002,
-        "f": 57,
-        "th": -4.4096,
+        "v": 0,
+        "f": 0,
+        "th": 0.72772,
         "l": {
           "isLeaf": true,
-          "v": 0.00619
+          "v": -0.00096
         },
         "r": {
           "isLeaf": true,
-          "v": -0.00631
+          "v": 0.00049
         }
       }
     },
@@ -639,50 +398,30 @@ export const PRETRAINED_XT_5M_ML_MODEL: ZigZagMlModel = {
       "th": 0.5,
       "l": {
         "isLeaf": false,
-        "v": 0.00009,
-        "f": 15,
-        "th": 1.4717,
+        "v": 0,
+        "f": 28,
+        "th": 5.23666,
         "l": {
-          "isLeaf": false,
-          "v": -0.01221,
-          "f": 10,
-          "th": 0.62339,
-          "l": {
-            "isLeaf": true,
-            "v": -0.01719
-          },
-          "r": {
-            "isLeaf": true,
-            "v": 0.005
-          }
+          "isLeaf": true,
+          "v": -0.00072
         },
         "r": {
-          "isLeaf": false,
-          "v": 0.01289,
-          "f": 40,
-          "th": 0.9898,
-          "l": {
-            "isLeaf": true,
-            "v": 0.01969
-          },
-          "r": {
-            "isLeaf": true,
-            "v": -0.00667
-          }
+          "isLeaf": true,
+          "v": 0.00045
         }
       },
       "r": {
         "isLeaf": false,
-        "v": -0.00002,
-        "f": 50,
-        "th": -0.89517,
+        "v": 0,
+        "f": 0,
+        "th": 0.81415,
         "l": {
           "isLeaf": true,
-          "v": 0.00645
+          "v": -0.00087
         },
         "r": {
           "isLeaf": true,
-          "v": -0.00659
+          "v": 0.00063
         }
       }
     },
@@ -693,50 +432,30 @@ export const PRETRAINED_XT_5M_ML_MODEL: ZigZagMlModel = {
       "th": 0.5,
       "l": {
         "isLeaf": false,
-        "v": 0.0001,
-        "f": 19,
-        "th": 1.76071,
+        "v": 0,
+        "f": 28,
+        "th": 5.79694,
         "l": {
-          "isLeaf": false,
-          "v": 0.01129,
-          "f": 40,
-          "th": 0.98734,
-          "l": {
-            "isLeaf": true,
-            "v": 0.01655
-          },
-          "r": {
-            "isLeaf": true,
-            "v": -0.00478
-          }
+          "isLeaf": true,
+          "v": -0.0011
         },
         "r": {
-          "isLeaf": false,
-          "v": -0.01155,
-          "f": 51,
-          "th": 7.91365,
-          "l": {
-            "isLeaf": true,
-            "v": -0.01454
-          },
-          "r": {
-            "isLeaf": true,
-            "v": 0.0025
-          }
+          "isLeaf": true,
+          "v": 0.00104
         }
       },
       "r": {
         "isLeaf": false,
-        "v": -0.00002,
-        "f": 50,
-        "th": -0.89517,
+        "v": 0,
+        "f": 0,
+        "th": 0.94818,
         "l": {
           "isLeaf": true,
-          "v": 0.00645
+          "v": -0.00115
         },
         "r": {
           "isLeaf": true,
-          "v": -0.00659
+          "v": 0.00121
         }
       }
     },
@@ -747,50 +466,30 @@ export const PRETRAINED_XT_5M_ML_MODEL: ZigZagMlModel = {
       "th": 0.5,
       "l": {
         "isLeaf": false,
-        "v": 0.00009,
-        "f": 15,
-        "th": 1.4717,
+        "v": 0,
+        "f": 28,
+        "th": 6.65687,
         "l": {
-          "isLeaf": false,
-          "v": -0.01216,
-          "f": 51,
-          "th": 5.14396,
-          "l": {
-            "isLeaf": true,
-            "v": 0.00198
-          },
-          "r": {
-            "isLeaf": true,
-            "v": -0.01425
-          }
+          "isLeaf": true,
+          "v": -0.00091
         },
         "r": {
-          "isLeaf": false,
-          "v": 0.01285,
-          "f": 1,
-          "th": 0.21082,
-          "l": {
-            "isLeaf": true,
-            "v": -0.00631
-          },
-          "r": {
-            "isLeaf": true,
-            "v": 0.01946
-          }
+          "isLeaf": true,
+          "v": 0.00129
         }
       },
       "r": {
         "isLeaf": false,
-        "v": -0.00002,
-        "f": 57,
-        "th": -4.4096,
+        "v": 0,
+        "f": 0,
+        "th": 1.15272,
         "l": {
           "isLeaf": true,
-          "v": 0.00618
+          "v": -0.00071
         },
         "r": {
           "isLeaf": true,
-          "v": -0.00631
+          "v": 0.00111
         }
       }
     },
@@ -801,50 +500,30 @@ export const PRETRAINED_XT_5M_ML_MODEL: ZigZagMlModel = {
       "th": 0.5,
       "l": {
         "isLeaf": false,
-        "v": 0.00011,
-        "f": 15,
-        "th": 1.4717,
+        "v": 0,
+        "f": 28,
+        "th": 8.10569,
         "l": {
-          "isLeaf": false,
-          "v": -0.01212,
-          "f": 10,
-          "th": 0.62339,
-          "l": {
-            "isLeaf": true,
-            "v": -0.0171
-          },
-          "r": {
-            "isLeaf": true,
-            "v": 0.005
-          }
+          "isLeaf": true,
+          "v": -0.00093
         },
         "r": {
-          "isLeaf": false,
-          "v": 0.01282,
-          "f": 40,
-          "th": 0.9898,
-          "l": {
-            "isLeaf": true,
-            "v": 0.01961
-          },
-          "r": {
-            "isLeaf": true,
-            "v": -0.00665
-          }
+          "isLeaf": true,
+          "v": 0.00202
         }
       },
       "r": {
         "isLeaf": false,
-        "v": -0.00003,
-        "f": 50,
-        "th": -0.89517,
+        "v": 0,
+        "f": 0,
+        "th": 1.62682,
         "l": {
           "isLeaf": true,
-          "v": 0.00644
+          "v": -0.00037
         },
         "r": {
           "isLeaf": true,
-          "v": -0.00659
+          "v": 0.00108
         }
       }
     },
@@ -855,914 +534,30 @@ export const PRETRAINED_XT_5M_ML_MODEL: ZigZagMlModel = {
       "th": 0.5,
       "l": {
         "isLeaf": false,
-        "v": 0.00012,
-        "f": 15,
-        "th": 1.4717,
+        "v": 0,
+        "f": 28,
+        "th": 11.68521,
         "l": {
-          "isLeaf": false,
-          "v": -0.01207,
-          "f": 10,
-          "th": 0.62339,
-          "l": {
-            "isLeaf": true,
-            "v": -0.01705
-          },
-          "r": {
-            "isLeaf": true,
-            "v": 0.005
-          }
+          "isLeaf": true,
+          "v": -0.00065
         },
         "r": {
-          "isLeaf": false,
-          "v": 0.01279,
-          "f": 40,
-          "th": 0.9898,
-          "l": {
-            "isLeaf": true,
-            "v": 0.01957
-          },
-          "r": {
-            "isLeaf": true,
-            "v": -0.00664
-          }
+          "isLeaf": true,
+          "v": 0.00264
         }
       },
       "r": {
         "isLeaf": false,
-        "v": -0.00003,
-        "f": 57,
-        "th": -4.4096,
-        "l": {
-          "isLeaf": true,
-          "v": 0.00618
-        },
-        "r": {
-          "isLeaf": true,
-          "v": -0.0063
-        }
-      }
-    },
-    {
-      "isLeaf": false,
-      "v": 0,
-      "f": 34,
-      "th": 0.5,
-      "l": {
-        "isLeaf": false,
-        "v": 0.00014,
-        "f": 15,
-        "th": 1.4717,
-        "l": {
-          "isLeaf": false,
-          "v": -0.01203,
-          "f": 10,
-          "th": 0.62339,
-          "l": {
-            "isLeaf": true,
-            "v": -0.017
-          },
-          "r": {
-            "isLeaf": true,
-            "v": 0.005
-          }
-        },
-        "r": {
-          "isLeaf": false,
-          "v": 0.01276,
-          "f": 1,
-          "th": 0.21082,
-          "l": {
-            "isLeaf": true,
-            "v": -0.0063
-          },
-          "r": {
-            "isLeaf": true,
-            "v": 0.01936
-          }
-        }
-      },
-      "r": {
-        "isLeaf": false,
-        "v": -0.00003,
-        "f": 57,
-        "th": -4.4096,
-        "l": {
-          "isLeaf": true,
-          "v": 0.00617
-        },
-        "r": {
-          "isLeaf": true,
-          "v": -0.0063
-        }
-      }
-    },
-    {
-      "isLeaf": false,
-      "v": 0,
-      "f": 34,
-      "th": 0.5,
-      "l": {
-        "isLeaf": false,
-        "v": 0.00015,
-        "f": 15,
-        "th": 1.4717,
-        "l": {
-          "isLeaf": false,
-          "v": -0.01198,
-          "f": 10,
-          "th": 0.62339,
-          "l": {
-            "isLeaf": true,
-            "v": -0.01695
-          },
-          "r": {
-            "isLeaf": true,
-            "v": 0.00499
-          }
-        },
-        "r": {
-          "isLeaf": false,
-          "v": 0.01273,
-          "f": 1,
-          "th": 0.21082,
-          "l": {
-            "isLeaf": true,
-            "v": -0.0063
-          },
-          "r": {
-            "isLeaf": true,
-            "v": 0.01932
-          }
-        }
-      },
-      "r": {
-        "isLeaf": false,
-        "v": -0.00003,
-        "f": 9,
-        "th": 8.6814,
-        "l": {
-          "isLeaf": true,
-          "v": 0.00548
-        },
-        "r": {
-          "isLeaf": true,
-          "v": -0.00544
-        }
-      }
-    },
-    {
-      "isLeaf": false,
-      "v": 0,
-      "f": 34,
-      "th": 0.5,
-      "l": {
-        "isLeaf": false,
-        "v": 0.00017,
-        "f": 15,
-        "th": 1.4717,
-        "l": {
-          "isLeaf": false,
-          "v": -0.01194,
-          "f": 10,
-          "th": 0.62339,
-          "l": {
-            "isLeaf": true,
-            "v": -0.0169
-          },
-          "r": {
-            "isLeaf": true,
-            "v": 0.00499
-          }
-        },
-        "r": {
-          "isLeaf": false,
-          "v": 0.0127,
-          "f": 1,
-          "th": 0.21082,
-          "l": {
-            "isLeaf": true,
-            "v": -0.00629
-          },
-          "r": {
-            "isLeaf": true,
-            "v": 0.01929
-          }
-        }
-      },
-      "r": {
-        "isLeaf": false,
-        "v": -0.00003,
-        "f": 50,
-        "th": -0.89517,
-        "l": {
-          "isLeaf": true,
-          "v": 0.00643
-        },
-        "r": {
-          "isLeaf": true,
-          "v": -0.00658
-        }
-      }
-    },
-    {
-      "isLeaf": false,
-      "v": 0,
-      "f": 34,
-      "th": 0.5,
-      "l": {
-        "isLeaf": false,
-        "v": 0.00019,
-        "f": 32,
-        "th": 8.4666,
-        "l": {
-          "isLeaf": false,
-          "v": -0.00883,
-          "f": 51,
-          "th": 8.27771,
-          "l": {
-            "isLeaf": true,
-            "v": -0.01441
-          },
-          "r": {
-            "isLeaf": true,
-            "v": 0.00602
-          }
-        },
-        "r": {
-          "isLeaf": false,
-          "v": 0.00975,
-          "f": 28,
-          "th": 5.97204,
-          "l": {
-            "isLeaf": true,
-            "v": -0.00188
-          },
-          "r": {
-            "isLeaf": true,
-            "v": 0.01179
-          }
-        }
-      },
-      "r": {
-        "isLeaf": false,
-        "v": -0.00003,
-        "f": 57,
-        "th": -4.4096,
-        "l": {
-          "isLeaf": true,
-          "v": 0.00616
-        },
-        "r": {
-          "isLeaf": true,
-          "v": -0.0063
-        }
-      }
-    },
-    {
-      "isLeaf": false,
-      "v": 0,
-      "f": 34,
-      "th": 0.5,
-      "l": {
-        "isLeaf": false,
-        "v": 0.00021,
-        "f": 19,
-        "th": 1.76071,
-        "l": {
-          "isLeaf": false,
-          "v": 0.01128,
-          "f": 28,
-          "th": 2.83678,
-          "l": {
-            "isLeaf": true,
-            "v": -0.00475
-          },
-          "r": {
-            "isLeaf": true,
-            "v": 0.01592
-          }
-        },
-        "r": {
-          "isLeaf": false,
-          "v": -0.01142,
-          "f": 10,
-          "th": 0.51504,
-          "l": {
-            "isLeaf": true,
-            "v": -0.01442
-          },
-          "r": {
-            "isLeaf": true,
-            "v": 0.00293
-          }
-        }
-      },
-      "r": {
-        "isLeaf": false,
-        "v": -0.00004,
-        "f": 57,
-        "th": -4.4096,
-        "l": {
-          "isLeaf": true,
-          "v": 0.00616
-        },
-        "r": {
-          "isLeaf": true,
-          "v": -0.00629
-        }
-      }
-    },
-    {
-      "isLeaf": false,
-      "v": 0,
-      "f": 34,
-      "th": 0.5,
-      "l": {
-        "isLeaf": false,
-        "v": 0.0002,
-        "f": 19,
-        "th": 1.76071,
-        "l": {
-          "isLeaf": false,
-          "v": 0.01124,
-          "f": 40,
-          "th": 0.98734,
-          "l": {
-            "isLeaf": true,
-            "v": 0.01644
-          },
-          "r": {
-            "isLeaf": true,
-            "v": -0.00472
-          }
-        },
-        "r": {
-          "isLeaf": false,
-          "v": -0.01139,
-          "f": 51,
-          "th": 7.91365,
-          "l": {
-            "isLeaf": true,
-            "v": -0.01441
-          },
-          "r": {
-            "isLeaf": true,
-            "v": 0.00254
-          }
-        }
-      },
-      "r": {
-        "isLeaf": false,
-        "v": -0.00004,
-        "f": 57,
-        "th": -4.4096,
-        "l": {
-          "isLeaf": true,
-          "v": 0.00615
-        },
-        "r": {
-          "isLeaf": true,
-          "v": -0.00629
-        }
-      }
-    },
-    {
-      "isLeaf": false,
-      "v": 0,
-      "f": 34,
-      "th": 0.5,
-      "l": {
-        "isLeaf": false,
-        "v": 0.00019,
-        "f": 15,
-        "th": 1.4717,
-        "l": {
-          "isLeaf": false,
-          "v": -0.01187,
-          "f": 10,
-          "th": 0.62339,
-          "l": {
-            "isLeaf": true,
-            "v": -0.01683
-          },
-          "r": {
-            "isLeaf": true,
-            "v": 0.00498
-          }
-        },
-        "r": {
-          "isLeaf": false,
-          "v": 0.01266,
-          "f": 40,
-          "th": 0.9898,
-          "l": {
-            "isLeaf": true,
-            "v": 0.01941
-          },
-          "r": {
-            "isLeaf": true,
-            "v": -0.00662
-          }
-        }
-      },
-      "r": {
-        "isLeaf": false,
-        "v": -0.00004,
-        "f": 50,
-        "th": -0.89517,
-        "l": {
-          "isLeaf": true,
-          "v": 0.00642
-        },
-        "r": {
-          "isLeaf": true,
-          "v": -0.00658
-        }
-      }
-    },
-    {
-      "isLeaf": false,
-      "v": 0,
-      "f": 34,
-      "th": 0.5,
-      "l": {
-        "isLeaf": false,
-        "v": 0.00021,
-        "f": 32,
-        "th": 8.4666,
-        "l": {
-          "isLeaf": false,
-          "v": -0.00879,
-          "f": 25,
-          "th": 87.3805,
-          "l": {
-            "isLeaf": true,
-            "v": -0.01261
-          },
-          "r": {
-            "isLeaf": true,
-            "v": 0.00418
-          }
-        },
-        "r": {
-          "isLeaf": false,
-          "v": 0.00973,
-          "f": 0,
-          "th": 0.58468,
-          "l": {
-            "isLeaf": true,
-            "v": -0.00291
-          },
-          "r": {
-            "isLeaf": true,
-            "v": 0.01269
-          }
-        }
-      },
-      "r": {
-        "isLeaf": false,
-        "v": -0.00004,
-        "f": 50,
-        "th": -0.89517,
-        "l": {
-          "isLeaf": true,
-          "v": 0.00642
-        },
-        "r": {
-          "isLeaf": true,
-          "v": -0.00658
-        }
-      }
-    },
-    {
-      "isLeaf": false,
-      "v": 0,
-      "f": 34,
-      "th": 0.5,
-      "l": {
-        "isLeaf": false,
-        "v": 0.00023,
-        "f": 19,
-        "th": 1.76071,
-        "l": {
-          "isLeaf": false,
-          "v": 0.01123,
-          "f": 40,
-          "th": 0.98734,
-          "l": {
-            "isLeaf": true,
-            "v": 0.01641
-          },
-          "r": {
-            "isLeaf": true,
-            "v": -0.0047
-          }
-        },
-        "r": {
-          "isLeaf": false,
-          "v": -0.01134,
-          "f": 10,
-          "th": 0.51504,
-          "l": {
-            "isLeaf": true,
-            "v": -0.01435
-          },
-          "r": {
-            "isLeaf": true,
-            "v": 0.00293
-          }
-        }
-      },
-      "r": {
-        "isLeaf": false,
-        "v": -0.00005,
-        "f": 50,
-        "th": -0.89517,
-        "l": {
-          "isLeaf": true,
-          "v": 0.00641
-        },
-        "r": {
-          "isLeaf": true,
-          "v": -0.00658
-        }
-      }
-    },
-    {
-      "isLeaf": false,
-      "v": 0,
-      "f": 34,
-      "th": 0.5,
-      "l": {
-        "isLeaf": false,
-        "v": 0.00023,
-        "f": 15,
-        "th": 1.4717,
-        "l": {
-          "isLeaf": false,
-          "v": -0.01181,
-          "f": 10,
-          "th": 0.62339,
-          "l": {
-            "isLeaf": true,
-            "v": -0.01675
-          },
-          "r": {
-            "isLeaf": true,
-            "v": 0.00498
-          }
-        },
-        "r": {
-          "isLeaf": false,
-          "v": 0.01263,
-          "f": 40,
-          "th": 0.9898,
-          "l": {
-            "isLeaf": true,
-            "v": 0.01937
-          },
-          "r": {
-            "isLeaf": true,
-            "v": -0.0066
-          }
-        }
-      },
-      "r": {
-        "isLeaf": false,
-        "v": -0.00005,
-        "f": 50,
-        "th": -0.89517,
-        "l": {
-          "isLeaf": true,
-          "v": 0.0064
-        },
-        "r": {
-          "isLeaf": true,
-          "v": -0.00658
-        }
-      }
-    },
-    {
-      "isLeaf": false,
-      "v": 0,
-      "f": 34,
-      "th": 0.5,
-      "l": {
-        "isLeaf": false,
-        "v": 0.00024,
-        "f": 19,
-        "th": 1.76071,
-        "l": {
-          "isLeaf": false,
-          "v": 0.0112,
-          "f": 40,
-          "th": 0.98734,
-          "l": {
-            "isLeaf": true,
-            "v": 0.01636
-          },
-          "r": {
-            "isLeaf": true,
-            "v": -0.00468
-          }
-        },
-        "r": {
-          "isLeaf": false,
-          "v": -0.0113,
-          "f": 10,
-          "th": 0.51504,
-          "l": {
-            "isLeaf": true,
-            "v": -0.0143
-          },
-          "r": {
-            "isLeaf": true,
-            "v": 0.00293
-          }
-        }
-      },
-      "r": {
-        "isLeaf": false,
-        "v": -0.00005,
-        "f": 50,
-        "th": -0.89517,
-        "l": {
-          "isLeaf": true,
-          "v": 0.0064
-        },
-        "r": {
-          "isLeaf": true,
-          "v": -0.00657
-        }
-      }
-    },
-    {
-      "isLeaf": false,
-      "v": 0,
-      "f": 34,
-      "th": 0.5,
-      "l": {
-        "isLeaf": false,
-        "v": 0.00024,
-        "f": 15,
-        "th": 1.4717,
-        "l": {
-          "isLeaf": false,
-          "v": -0.01175,
-          "f": 19,
-          "th": 0.88961,
-          "l": {
-            "isLeaf": true,
-            "v": 0.00456
-          },
-          "r": {
-            "isLeaf": true,
-            "v": -0.0163
-          }
-        },
-        "r": {
-          "isLeaf": false,
-          "v": 0.01259,
-          "f": 51,
-          "th": 7.0184,
-          "l": {
-            "isLeaf": true,
-            "v": -0.00215
-          },
-          "r": {
-            "isLeaf": true,
-            "v": 0.01554
-          }
-        }
-      },
-      "r": {
-        "isLeaf": false,
-        "v": -0.00006,
-        "f": 50,
-        "th": -0.89517,
-        "l": {
-          "isLeaf": true,
-          "v": 0.00639
-        },
-        "r": {
-          "isLeaf": true,
-          "v": -0.00657
-        }
-      }
-    },
-    {
-      "isLeaf": false,
-      "v": 0,
-      "f": 34,
-      "th": 0.5,
-      "l": {
-        "isLeaf": false,
-        "v": 0.00027,
-        "f": 15,
-        "th": 1.4717,
-        "l": {
-          "isLeaf": false,
-          "v": -0.01171,
-          "f": 10,
-          "th": 0.62339,
-          "l": {
-            "isLeaf": true,
-            "v": -0.01666
-          },
-          "r": {
-            "isLeaf": true,
-            "v": 0.00498
-          }
-        },
-        "r": {
-          "isLeaf": false,
-          "v": 0.01258,
-          "f": 54,
-          "th": -0.47047,
-          "l": {
-            "isLeaf": true,
-            "v": 0.01514
-          },
-          "r": {
-            "isLeaf": true,
-            "v": -0.00241
-          }
-        }
-      },
-      "r": {
-        "isLeaf": false,
-        "v": -0.00006,
-        "f": 50,
-        "th": -0.89517,
-        "l": {
-          "isLeaf": true,
-          "v": 0.00639
-        },
-        "r": {
-          "isLeaf": true,
-          "v": -0.00657
-        }
-      }
-    },
-    {
-      "isLeaf": false,
-      "v": 0,
-      "f": 34,
-      "th": 0.5,
-      "l": {
-        "isLeaf": false,
-        "v": 0.00028,
-        "f": 15,
-        "th": 1.4717,
-        "l": {
-          "isLeaf": false,
-          "v": -0.01167,
-          "f": 10,
-          "th": 0.62339,
-          "l": {
-            "isLeaf": true,
-            "v": -0.01661
-          },
-          "r": {
-            "isLeaf": true,
-            "v": 0.00497
-          }
-        },
-        "r": {
-          "isLeaf": false,
-          "v": 0.01255,
-          "f": 51,
-          "th": 7.0184,
-          "l": {
-            "isLeaf": true,
-            "v": -0.00216
-          },
-          "r": {
-            "isLeaf": true,
-            "v": 0.01551
-          }
-        }
-      },
-      "r": {
-        "isLeaf": false,
-        "v": -0.00006,
-        "f": 50,
-        "th": -0.89517,
-        "l": {
-          "isLeaf": true,
-          "v": 0.00638
-        },
-        "r": {
-          "isLeaf": true,
-          "v": -0.00656
-        }
-      }
-    },
-    {
-      "isLeaf": false,
-      "v": 0,
-      "f": 34,
-      "th": 0.5,
-      "l": {
-        "isLeaf": false,
-        "v": 0.00031,
-        "f": 19,
-        "th": 1.76071,
-        "l": {
-          "isLeaf": false,
-          "v": 0.01119,
-          "f": 40,
-          "th": 0.98734,
-          "l": {
-            "isLeaf": true,
-            "v": 0.01633
-          },
-          "r": {
-            "isLeaf": true,
-            "v": -0.00466
-          }
-        },
-        "r": {
-          "isLeaf": false,
-          "v": -0.01121,
-          "f": 51,
-          "th": 7.91365,
-          "l": {
-            "isLeaf": true,
-            "v": -0.01427
-          },
-          "r": {
-            "isLeaf": true,
-            "v": 0.00258
-          }
-        }
-      },
-      "r": {
-        "isLeaf": false,
-        "v": -0.00006,
-        "f": 50,
-        "th": -0.89517,
-        "l": {
-          "isLeaf": true,
-          "v": 0.00638
-        },
-        "r": {
-          "isLeaf": true,
-          "v": -0.00656
-        }
-      }
-    },
-    {
-      "isLeaf": false,
-      "v": 0,
-      "f": 34,
-      "th": 0.5,
-      "l": {
-        "isLeaf": false,
-        "v": 0.0003,
+        "v": 0,
         "f": 27,
-        "th": 3.25406,
-        "l": {
-          "isLeaf": false,
-          "v": -0.00856,
-          "f": 51,
-          "th": 4.7991,
-          "l": {
-            "isLeaf": true,
-            "v": 0.00327
-          },
-          "r": {
-            "isLeaf": true,
-            "v": -0.01176
-          }
-        },
-        "r": {
-          "isLeaf": false,
-          "v": 0.00892,
-          "f": 54,
-          "th": -0.71593,
-          "l": {
-            "isLeaf": true,
-            "v": 0.01372
-          },
-          "r": {
-            "isLeaf": true,
-            "v": -0.00427
-          }
-        }
-      },
-      "r": {
-        "isLeaf": false,
-        "v": -0.00007,
-        "f": 50,
-        "th": -0.89517,
+        "th": 0.09527,
         "l": {
           "isLeaf": true,
-          "v": 0.00637
+          "v": -0.00016
         },
         "r": {
           "isLeaf": true,
-          "v": -0.00656
+          "v": 0.00006
         }
       }
     },
@@ -1773,50 +568,30 @@ export const PRETRAINED_XT_5M_ML_MODEL: ZigZagMlModel = {
       "th": 0.5,
       "l": {
         "isLeaf": false,
-        "v": 0.00031,
-        "f": 15,
-        "th": 1.4717,
+        "v": 0,
+        "f": 54,
+        "th": -5.14439,
         "l": {
-          "isLeaf": false,
-          "v": -0.01161,
-          "f": 10,
-          "th": 0.62339,
-          "l": {
-            "isLeaf": true,
-            "v": -0.01655
-          },
-          "r": {
-            "isLeaf": true,
-            "v": 0.00497
-          }
+          "isLeaf": true,
+          "v": 0.00181
         },
         "r": {
-          "isLeaf": false,
-          "v": 0.01253,
-          "f": 54,
-          "th": -0.47047,
-          "l": {
-            "isLeaf": true,
-            "v": 0.01509
-          },
-          "r": {
-            "isLeaf": true,
-            "v": -0.00241
-          }
+          "isLeaf": true,
+          "v": -0.00045
         }
       },
       "r": {
         "isLeaf": false,
-        "v": -0.00007,
-        "f": 50,
-        "th": -0.89517,
+        "v": 0,
+        "f": 27,
+        "th": 1.04754,
         "l": {
           "isLeaf": true,
-          "v": 0.00636
+          "v": -0.00064
         },
         "r": {
           "isLeaf": true,
-          "v": -0.00655
+          "v": 0.00047
         }
       }
     },
@@ -1827,50 +602,1934 @@ export const PRETRAINED_XT_5M_ML_MODEL: ZigZagMlModel = {
       "th": 0.5,
       "l": {
         "isLeaf": false,
-        "v": 0.00033,
-        "f": 19,
-        "th": 1.76071,
+        "v": 0,
+        "f": 54,
+        "th": -3.54402,
         "l": {
-          "isLeaf": false,
-          "v": 0.01117,
-          "f": 40,
-          "th": 0.98734,
-          "l": {
-            "isLeaf": true,
-            "v": 0.0163
-          },
-          "r": {
-            "isLeaf": true,
-            "v": -0.00466
-          }
+          "isLeaf": true,
+          "v": 0.00139
         },
         "r": {
-          "isLeaf": false,
-          "v": -0.01117,
-          "f": 10,
-          "th": 0.51504,
-          "l": {
-            "isLeaf": true,
-            "v": -0.01416
-          },
-          "r": {
-            "isLeaf": true,
-            "v": 0.00293
-          }
+          "isLeaf": true,
+          "v": -0.0006
         }
       },
       "r": {
         "isLeaf": false,
-        "v": -0.00007,
+        "v": 0,
+        "f": 27,
+        "th": 2.14636,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00089
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00109
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 54,
+        "th": -2.62274,
+        "l": {
+          "isLeaf": true,
+          "v": 0.00046
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.00031
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 27,
+        "th": 3.45896,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00061
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00116
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 54,
+        "th": -1.92785,
+        "l": {
+          "isLeaf": true,
+          "v": 0.00055
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.00057
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 27,
+        "th": 4.14618,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00065
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00155
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 54,
+        "th": -1.28558,
+        "l": {
+          "isLeaf": true,
+          "v": 0.0003
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.00046
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 27,
+        "th": 4.77655,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00061
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00179
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 54,
+        "th": -0.71555,
+        "l": {
+          "isLeaf": true,
+          "v": 0.00016
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.00037
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 27,
+        "th": 5.95356,
+        "l": {
+          "isLeaf": true,
+          "v": -0.0005
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00193
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 0,
+        "th": 0.56886,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00106
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00023
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 1,
+        "th": 0.26612,
+        "l": {
+          "isLeaf": true,
+          "v": 0.00115
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.00027
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 0,
+        "th": 0.68827,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00102
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00037
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 1,
+        "th": 0.95331,
+        "l": {
+          "isLeaf": true,
+          "v": 0.00112
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.00041
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 0,
+        "th": 0.81622,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00101
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00057
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 1,
+        "th": 1.72849,
+        "l": {
+          "isLeaf": true,
+          "v": 0.00077
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.00037
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 0,
+        "th": 0.96387,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00111
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00098
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 1,
+        "th": 2.63898,
+        "l": {
+          "isLeaf": true,
+          "v": 0.00088
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.00057
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 0,
+        "th": 1.15088,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00089
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00122
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 1,
+        "th": 3.18352,
+        "l": {
+          "isLeaf": true,
+          "v": 0.0005
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.00052
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 0,
+        "th": 1.45036,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00065
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00141
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 33,
+        "th": 1.07449,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00051
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00066
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 0,
+        "th": 1.9484,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00012
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00049
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 33,
+        "th": 1.20749,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00048
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00102
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 41,
+        "th": 9.68743,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00178
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.0004
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 33,
+        "th": 1.34416,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00029
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00093
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 41,
+        "th": 12.01467,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00083
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00032
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 33,
+        "th": 1.48635,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00011
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00045
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 41,
+        "th": 14.53373,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00062
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00037
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 24,
+        "th": 44.11182,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00059
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00022
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 41,
+        "th": 17.45103,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00077
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00069
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 24,
+        "th": 48.7932,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00043
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.0003
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 41,
+        "th": 20.85707,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00088
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.0012
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 24,
+        "th": 55.10904,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00047
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.0006
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 41,
+        "th": 26.758,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00067
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00146
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 24,
+        "th": 73.32887,
+        "l": {
+          "isLeaf": true,
+          "v": -0.0004
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00085
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 41,
+        "th": 35.61265,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00016
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00064
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 24,
+        "th": 79.27662,
+        "l": {
+          "isLeaf": true,
+          "v": -0.0002
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00065
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 53,
+        "th": 0.04052,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00081
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00019
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 24,
+        "th": 83.01056,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00014
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.0006
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 53,
+        "th": 0.06946,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00098
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.0004
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 26,
+        "th": -25.84855,
+        "l": {
+          "isLeaf": true,
+          "v": 0.00071
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.00014
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 53,
+        "th": 0.09266,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00062
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00041
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 26,
+        "th": -20.52617,
+        "l": {
+          "isLeaf": true,
+          "v": 0.00081
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.00024
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 53,
+        "th": 0.11283,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00045
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00047
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 26,
+        "th": -16.1687,
+        "l": {
+          "isLeaf": true,
+          "v": 0.00145
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.00064
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 53,
+        "th": 0.13087,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00023
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00037
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 26,
+        "th": -12.12363,
+        "l": {
+          "isLeaf": true,
+          "v": 0.00123
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.0008
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 53,
+        "th": 0.15281,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00035
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00086
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 26,
+        "th": -7.75354,
+        "l": {
+          "isLeaf": true,
+          "v": 0.00052
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.00051
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 53,
+        "th": 0.17942,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00032
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00144
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 26,
+        "th": -1.57499,
+        "l": {
+          "isLeaf": true,
+          "v": 0.00022
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.00035
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 5,
+        "th": 0,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00155
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00354
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 26,
+        "th": 6.1038,
+        "l": {
+          "isLeaf": true,
+          "v": 0.00011
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.00032
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 5,
+        "th": 1,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00057
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00427
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 50,
+        "th": -0.84666,
+        "l": {
+          "isLeaf": true,
+          "v": 0.00117
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.0004
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 32,
+        "th": 6.17026,
+        "l": {
+          "isLeaf": true,
+          "v": -0.0001
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00004
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 50,
+        "th": 0.44914,
+        "l": {
+          "isLeaf": true,
+          "v": 0.00118
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.00055
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 32,
+        "th": 8.60534,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00057
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00037
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 50,
+        "th": 1.16852,
+        "l": {
+          "isLeaf": true,
+          "v": 0.00116
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.0007
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 32,
+        "th": 11.38713,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00066
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00065
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 50,
+        "th": 2.04035,
+        "l": {
+          "isLeaf": true,
+          "v": 0.00073
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.00056
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 32,
+        "th": 14.71565,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00059
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00087
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 50,
+        "th": 3.16944,
+        "l": {
+          "isLeaf": true,
+          "v": 0.00039
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.0004
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 32,
+        "th": 19.2721,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00082
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00181
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 50,
+        "th": 4.72762,
+        "l": {
+          "isLeaf": true,
+          "v": 0.00043
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.00069
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 32,
+        "th": 31.05023,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00035
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00137
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 50,
+        "th": 6.94057,
+        "l": {
+          "isLeaf": true,
+          "v": 0.0004
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.00119
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 35,
+        "th": -0.6513,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00025
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00026
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 32,
+        "th": -4.86111,
+        "l": {
+          "isLeaf": true,
+          "v": 0.00025
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.00009
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 35,
+        "th": 1.06391,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00036
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00053
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 32,
+        "th": 1.75999,
+        "l": {
+          "isLeaf": true,
+          "v": 0.00066
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.00036
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 35,
+        "th": 3.01313,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00033
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00073
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 32,
+        "th": 3.99813,
+        "l": {
+          "isLeaf": true,
+          "v": 0.00067
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.00045
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 35,
+        "th": 4.80072,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00021
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00083
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 32,
+        "th": 5.78343,
+        "l": {
+          "isLeaf": true,
+          "v": 0.00025
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.00022
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 48,
+        "th": 0.77549,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00017
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00004
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 32,
+        "th": 17.97608,
+        "l": {
+          "isLeaf": true,
+          "v": 0.00009
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.00027
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 48,
+        "th": 1.04296,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00072
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00032
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 9,
+        "th": 7.31505,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00036
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00014
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 48,
+        "th": 1.26649,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00111
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00075
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 9,
+        "th": 8.3779,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00081
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.0004
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 48,
+        "th": 1.51638,
+        "l": {
+          "isLeaf": true,
+          "v": -0.0009
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00089
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 9,
+        "th": 9.70948,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00041
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00029
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 48,
+        "th": 1.80983,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00097
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.0014
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 9,
+        "th": 11.24141,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00039
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00041
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 48,
+        "th": 2.22874,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00079
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00181
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 9,
+        "th": 19.53277,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00033
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00099
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 48,
+        "th": 2.89509,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00028
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00111
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 57,
+        "th": -7.88611,
+        "l": {
+          "isLeaf": true,
+          "v": 0.00025
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.00004
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 29,
+        "th": 5.73237,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00059
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00024
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 57,
+        "th": -6.60767,
+        "l": {
+          "isLeaf": true,
+          "v": 0.00017
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.00004
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 29,
+        "th": 7.51821,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00036
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00023
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 57,
+        "th": -5.67226,
+        "l": {
+          "isLeaf": true,
+          "v": 0.00067
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.00022
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 29,
+        "th": 9.23901,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00034
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00033
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 57,
+        "th": -4.35254,
+        "l": {
+          "isLeaf": true,
+          "v": 0.00067
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.00032
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 29,
+        "th": 11.36394,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00031
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00045
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 57,
+        "th": -2.36421,
+        "l": {
+          "isLeaf": true,
+          "v": 0.00041
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.00032
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 29,
+        "th": 14.42235,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00066
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00147
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 57,
+        "th": -1.17453,
+        "l": {
+          "isLeaf": true,
+          "v": 0.00037
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.0005
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 29,
+        "th": 20.82916,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00028
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00113
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 57,
+        "th": -0.10441,
+        "l": {
+          "isLeaf": true,
+          "v": 0.00002
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.00005
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 2,
+        "th": -0.91603,
+        "l": {
+          "isLeaf": true,
+          "v": 0.00074
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.00017
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 16,
+        "th": 0.13185,
+        "l": {
+          "isLeaf": true,
+          "v": -0.0005
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00015
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 2,
+        "th": -0.76378,
+        "l": {
+          "isLeaf": true,
+          "v": 0.0007
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.00029
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 16,
+        "th": 0.25789,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00008
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00004
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 2,
+        "th": -0.44019,
+        "l": {
+          "isLeaf": true,
+          "v": 0.00069
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.00045
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 16,
+        "th": 0.38889,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00002
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00001
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 2,
+        "th": 0.13534,
+        "l": {
+          "isLeaf": true,
+          "v": 0.00036
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.00035
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 16,
+        "th": 0.80095,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00022
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00051
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 2,
+        "th": 0.67901,
+        "l": {
+          "isLeaf": true,
+          "v": 0.00016
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.00039
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 16,
+        "th": 1.96771,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00001
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00003
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 2,
+        "th": 0.84029,
+        "l": {
+          "isLeaf": true,
+          "v": 0.00004
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.00017
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
         "f": 43,
-        "th": 3.62327,
+        "th": -0.96407,
         "l": {
           "isLeaf": true,
-          "v": -0.00541
+          "v": -0.00003
         },
         "r": {
           "isLeaf": true,
-          "v": 0.00545
+          "v": 0.00002
         }
       }
     },
@@ -1881,50 +2540,30 @@ export const PRETRAINED_XT_5M_ML_MODEL: ZigZagMlModel = {
       "th": 0.5,
       "l": {
         "isLeaf": false,
-        "v": 0.00033,
-        "f": 15,
-        "th": 1.4717,
+        "v": 0,
+        "f": 30,
+        "th": -3.14072,
         "l": {
-          "isLeaf": false,
-          "v": -0.01156,
-          "f": 10,
-          "th": 0.62339,
-          "l": {
-            "isLeaf": true,
-            "v": -0.01649
-          },
-          "r": {
-            "isLeaf": true,
-            "v": 0.00496
-          }
+          "isLeaf": true,
+          "v": 0.00116
         },
         "r": {
-          "isLeaf": false,
-          "v": 0.01249,
-          "f": 1,
-          "th": 0.21082,
-          "l": {
-            "isLeaf": true,
-            "v": -0.00628
-          },
-          "r": {
-            "isLeaf": true,
-            "v": 0.01905
-          }
+          "isLeaf": true,
+          "v": -0.0003
         }
       },
       "r": {
         "isLeaf": false,
-        "v": -0.00007,
-        "f": 50,
-        "th": -0.89517,
+        "v": 0,
+        "f": 43,
+        "th": 0.04653,
         "l": {
           "isLeaf": true,
-          "v": 0.00636
+          "v": -0.00041
         },
         "r": {
           "isLeaf": true,
-          "v": -0.00655
+          "v": 0.00052
         }
       }
     },
@@ -1935,50 +2574,30 @@ export const PRETRAINED_XT_5M_ML_MODEL: ZigZagMlModel = {
       "th": 0.5,
       "l": {
         "isLeaf": false,
-        "v": 0.00034,
-        "f": 15,
-        "th": 1.4717,
+        "v": 0,
+        "f": 30,
+        "th": -2.00544,
         "l": {
-          "isLeaf": false,
-          "v": -0.01152,
-          "f": 10,
-          "th": 0.62339,
-          "l": {
-            "isLeaf": true,
-            "v": -0.01644
-          },
-          "r": {
-            "isLeaf": true,
-            "v": 0.00496
-          }
+          "isLeaf": true,
+          "v": 0.00031
         },
         "r": {
-          "isLeaf": false,
-          "v": 0.01246,
-          "f": 40,
-          "th": 0.9898,
-          "l": {
-            "isLeaf": true,
-            "v": 0.01919
-          },
-          "r": {
-            "isLeaf": true,
-            "v": -0.0066
-          }
+          "isLeaf": true,
+          "v": -0.00014
         }
       },
       "r": {
         "isLeaf": false,
-        "v": -0.00007,
-        "f": 50,
-        "th": -0.89517,
+        "v": 0,
+        "f": 43,
+        "th": 2.71744,
         "l": {
           "isLeaf": true,
-          "v": 0.00635
+          "v": -0.00011
         },
         "r": {
           "isLeaf": true,
-          "v": -0.00655
+          "v": 0.00022
         }
       }
     },
@@ -1989,50 +2608,30 @@ export const PRETRAINED_XT_5M_ML_MODEL: ZigZagMlModel = {
       "th": 0.5,
       "l": {
         "isLeaf": false,
-        "v": 0.00035,
-        "f": 15,
-        "th": 1.4717,
+        "v": 0,
+        "f": 30,
+        "th": -0.99262,
         "l": {
-          "isLeaf": false,
-          "v": -0.01148,
-          "f": 19,
-          "th": 0.88961,
-          "l": {
-            "isLeaf": true,
-            "v": 0.00459
-          },
-          "r": {
-            "isLeaf": true,
-            "v": -0.01604
-          }
+          "isLeaf": true,
+          "v": 0.00011
         },
         "r": {
-          "isLeaf": false,
-          "v": 0.01243,
-          "f": 1,
-          "th": 0.21082,
-          "l": {
-            "isLeaf": true,
-            "v": -0.00627
-          },
-          "r": {
-            "isLeaf": true,
-            "v": 0.01898
-          }
+          "isLeaf": true,
+          "v": -0.00011
         }
       },
       "r": {
         "isLeaf": false,
-        "v": -0.00008,
-        "f": 50,
-        "th": -0.89517,
+        "v": 0,
+        "f": 43,
+        "th": 3.21865,
         "l": {
           "isLeaf": true,
-          "v": 0.00635
+          "v": -0.00005
         },
         "r": {
           "isLeaf": true,
-          "v": -0.00654
+          "v": 0.00013
         }
       }
     },
@@ -2043,50 +2642,30 @@ export const PRETRAINED_XT_5M_ML_MODEL: ZigZagMlModel = {
       "th": 0.5,
       "l": {
         "isLeaf": false,
-        "v": 0.00037,
-        "f": 15,
-        "th": 1.4717,
+        "v": 0,
+        "f": 30,
+        "th": -0.64102,
         "l": {
-          "isLeaf": false,
-          "v": -0.01143,
-          "f": 10,
-          "th": 0.62339,
-          "l": {
-            "isLeaf": true,
-            "v": -0.01636
-          },
-          "r": {
-            "isLeaf": true,
-            "v": 0.00496
-          }
+          "isLeaf": true,
+          "v": 0.00033
         },
         "r": {
-          "isLeaf": false,
-          "v": 0.01241,
-          "f": 40,
-          "th": 0.9898,
-          "l": {
-            "isLeaf": true,
-            "v": 0.01912
-          },
-          "r": {
-            "isLeaf": true,
-            "v": -0.00659
-          }
+          "isLeaf": true,
+          "v": -0.00051
         }
       },
       "r": {
         "isLeaf": false,
-        "v": -0.00008,
-        "f": 50,
-        "th": -0.89517,
+        "v": 0,
+        "f": 43,
+        "th": 3.46231,
         "l": {
           "isLeaf": true,
-          "v": 0.00634
+          "v": -0.00003
         },
         "r": {
           "isLeaf": true,
-          "v": -0.00654
+          "v": 0.0001
         }
       }
     },
@@ -2097,36 +2676,730 @@ export const PRETRAINED_XT_5M_ML_MODEL: ZigZagMlModel = {
       "th": 0.5,
       "l": {
         "isLeaf": false,
-        "v": 0.00038,
-        "f": 15,
-        "th": 1.4717,
+        "v": 0,
+        "f": 30,
+        "th": -0.31602,
         "l": {
-          "isLeaf": false,
-          "v": -0.01139,
-          "f": 10,
-          "th": 0.62339,
-          "l": {
-            "isLeaf": true,
-            "v": -0.01631
-          },
-          "r": {
-            "isLeaf": true,
-            "v": 0.00496
-          }
+          "isLeaf": true,
+          "v": 0.00015
         },
         "r": {
-          "isLeaf": false,
-          "v": 0.01238,
-          "f": 51,
-          "th": 7.0184,
-          "l": {
-            "isLeaf": true,
-            "v": -0.00224
-          },
-          "r": {
-            "isLeaf": true,
-            "v": 0.0154
-          }
+          "isLeaf": true,
+          "v": -0.00035
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 45,
+        "th": 0,
+        "l": {
+          "isLeaf": true,
+          "v": 0.00079
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.00047
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 17,
+        "th": 2.96096,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00013
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00052
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 45,
+        "th": 15.51557,
+        "l": {
+          "isLeaf": true,
+          "v": 0.00043
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.00037
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 22,
+        "th": 0,
+        "l": {
+          "isLeaf": true,
+          "v": 0.00169
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.00047
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 45,
+        "th": 25.63737,
+        "l": {
+          "isLeaf": true,
+          "v": 0.0001
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.0003
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 33,
+        "th": 1.15463,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00027
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00011
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 35,
+        "th": -2.17075,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00003
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00001
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 33,
+        "th": 1.26292,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00016
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.0001
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 35,
+        "th": -1.25392,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00021
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00014
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 33,
+        "th": 1.36045,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00025
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00025
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 35,
+        "th": -0.47043,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00052
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00064
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 33,
+        "th": 1.46392,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00033
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.0005
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 35,
+        "th": 2.03071,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00024
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00048
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 33,
+        "th": 1.60129,
+        "l": {
+          "isLeaf": true,
+          "v": -0.0001
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00023
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 35,
+        "th": 2.9712,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00025
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00063
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 33,
+        "th": 1.79447,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00011
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00047
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 35,
+        "th": 3.73609,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00031
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.001
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 1,
+        "th": 0.24559,
+        "l": {
+          "isLeaf": true,
+          "v": 0.00006
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.00001
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 35,
+        "th": 4.97362,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00027
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.0011
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 1,
+        "th": 0.94715,
+        "l": {
+          "isLeaf": true,
+          "v": 0.00032
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.00013
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 20,
+        "th": -0.40689,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00001
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 1,
+        "th": 2.49702,
+        "l": {
+          "isLeaf": true,
+          "v": 0.00031
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.0002
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 20,
+        "th": 0.45031,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00024
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00037
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 1,
+        "th": 3.08508,
+        "l": {
+          "isLeaf": true,
+          "v": 0.00033
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.00033
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 20,
+        "th": 0.91488,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00023
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00055
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 1,
+        "th": 3.39436,
+        "l": {
+          "isLeaf": true,
+          "v": 0.00025
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.00039
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 20,
+        "th": 1.75632,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00013
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.0005
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 1,
+        "th": 3.58654,
+        "l": {
+          "isLeaf": true,
+          "v": 0.0001
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.00024
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 8,
+        "th": 11.2918,
+        "l": {
+          "isLeaf": true,
+          "v": 0.00007
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.00009
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 23,
+        "th": -0.58153,
+        "l": {
+          "isLeaf": true,
+          "v": 0.00055
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.00013
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 8,
+        "th": 12.48612,
+        "l": {
+          "isLeaf": true,
+          "v": 0.00013
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.00021
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 23,
+        "th": 1.68339,
+        "l": {
+          "isLeaf": true,
+          "v": 0.00021
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.00009
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 8,
+        "th": 14.05351,
+        "l": {
+          "isLeaf": true,
+          "v": 0.00018
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.00042
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 23,
+        "th": 3.14809,
+        "l": {
+          "isLeaf": true,
+          "v": 0.00022
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.00015
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 8,
+        "th": 16.40651,
+        "l": {
+          "isLeaf": true,
+          "v": 0.00028
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.00092
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 23,
+        "th": 4.59803,
+        "l": {
+          "isLeaf": true,
+          "v": 0.00028
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.00031
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 17,
+        "th": 1.06263,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00006
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00005
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 23,
+        "th": 6.02872,
+        "l": {
+          "isLeaf": true,
+          "v": 0.00011
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.00018
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 17,
+        "th": 1.62642,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00003
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00005
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 23,
+        "th": 7.5611,
+        "l": {
+          "isLeaf": true,
+          "v": 0.00008
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.00021
+        }
+      },
+      "r": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 17,
+        "th": 2.12733,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00005
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00016
+        }
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 23,
+        "th": 9.54377,
+        "l": {
+          "isLeaf": true,
+          "v": 0.00008
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.00036
         }
       },
       "r": {
@@ -2141,36 +3414,16 @@ export const PRETRAINED_XT_5M_ML_MODEL: ZigZagMlModel = {
       "th": 0.5,
       "l": {
         "isLeaf": false,
-        "v": 0.00041,
-        "f": 19,
-        "th": 1.76071,
+        "v": 0,
+        "f": 27,
+        "th": 1.67292,
         "l": {
-          "isLeaf": false,
-          "v": 0.01114,
-          "f": 28,
-          "th": 2.83678,
-          "l": {
-            "isLeaf": true,
-            "v": -0.00474
-          },
-          "r": {
-            "isLeaf": true,
-            "v": 0.01577
-          }
+          "isLeaf": true,
+          "v": 0
         },
         "r": {
-          "isLeaf": false,
-          "v": -0.01105,
-          "f": 25,
-          "th": 87.3805,
-          "l": {
-            "isLeaf": true,
-            "v": -0.01326
-          },
-          "r": {
-            "isLeaf": true,
-            "v": 0.00203
-          }
+          "isLeaf": true,
+          "v": 0
         }
       },
       "r": {
@@ -2185,36 +3438,16 @@ export const PRETRAINED_XT_5M_ML_MODEL: ZigZagMlModel = {
       "th": 0.5,
       "l": {
         "isLeaf": false,
-        "v": 0.00039,
-        "f": 19,
-        "th": 1.76071,
+        "v": 0,
+        "f": 27,
+        "th": 2.47659,
         "l": {
-          "isLeaf": false,
-          "v": 0.0111,
-          "f": 28,
-          "th": 2.83678,
-          "l": {
-            "isLeaf": true,
-            "v": -0.00474
-          },
-          "r": {
-            "isLeaf": true,
-            "v": 0.01572
-          }
+          "isLeaf": true,
+          "v": -0.00015
         },
         "r": {
-          "isLeaf": false,
-          "v": -0.01102,
-          "f": 24,
-          "th": 87.17503,
-          "l": {
-            "isLeaf": true,
-            "v": -0.0132
-          },
-          "r": {
-            "isLeaf": true,
-            "v": 0.00199
-          }
+          "isLeaf": true,
+          "v": 0.00015
         }
       },
       "r": {
@@ -2229,36 +3462,16 @@ export const PRETRAINED_XT_5M_ML_MODEL: ZigZagMlModel = {
       "th": 0.5,
       "l": {
         "isLeaf": false,
-        "v": 0.00038,
-        "f": 19,
-        "th": 1.76071,
+        "v": 0,
+        "f": 27,
+        "th": 3.40548,
         "l": {
-          "isLeaf": false,
-          "v": 0.01106,
-          "f": 40,
-          "th": 0.98734,
-          "l": {
-            "isLeaf": true,
-            "v": 0.01618
-          },
-          "r": {
-            "isLeaf": true,
-            "v": -0.00464
-          }
+          "isLeaf": true,
+          "v": -0.00018
         },
         "r": {
-          "isLeaf": false,
-          "v": -0.01099,
-          "f": 51,
-          "th": 7.91365,
-          "l": {
-            "isLeaf": true,
-            "v": -0.01409
-          },
-          "r": {
-            "isLeaf": true,
-            "v": 0.00264
-          }
+          "isLeaf": true,
+          "v": 0.00026
         }
       },
       "r": {
@@ -2273,36 +3486,16 @@ export const PRETRAINED_XT_5M_ML_MODEL: ZigZagMlModel = {
       "th": 0.5,
       "l": {
         "isLeaf": false,
-        "v": 0.00037,
-        "f": 15,
-        "th": 1.4717,
+        "v": 0,
+        "f": 27,
+        "th": 4.4627,
         "l": {
-          "isLeaf": false,
-          "v": -0.01134,
-          "f": 10,
-          "th": 0.62339,
-          "l": {
-            "isLeaf": true,
-            "v": -0.01625
-          },
-          "r": {
-            "isLeaf": true,
-            "v": 0.00495
-          }
+          "isLeaf": true,
+          "v": -0.00025
         },
         "r": {
-          "isLeaf": false,
-          "v": 0.01232,
-          "f": 40,
-          "th": 0.9898,
-          "l": {
-            "isLeaf": true,
-            "v": 0.01903
-          },
-          "r": {
-            "isLeaf": true,
-            "v": -0.0066
-          }
+          "isLeaf": true,
+          "v": 0.00056
         }
       },
       "r": {
@@ -2317,36 +3510,16 @@ export const PRETRAINED_XT_5M_ML_MODEL: ZigZagMlModel = {
       "th": 0.5,
       "l": {
         "isLeaf": false,
-        "v": 0.00039,
-        "f": 19,
-        "th": 1.76071,
+        "v": 0,
+        "f": 27,
+        "th": 6.40248,
         "l": {
-          "isLeaf": false,
-          "v": 0.01103,
-          "f": 40,
-          "th": 0.98734,
-          "l": {
-            "isLeaf": true,
-            "v": 0.01613
-          },
-          "r": {
-            "isLeaf": true,
-            "v": -0.00462
-          }
+          "isLeaf": true,
+          "v": -0.00006
         },
         "r": {
-          "isLeaf": false,
-          "v": -0.01096,
-          "f": 10,
-          "th": 0.51504,
-          "l": {
-            "isLeaf": true,
-            "v": -0.01396
-          },
-          "r": {
-            "isLeaf": true,
-            "v": 0.00294
-          }
+          "isLeaf": true,
+          "v": 0.00026
         }
       },
       "r": {
@@ -2361,36 +3534,16 @@ export const PRETRAINED_XT_5M_ML_MODEL: ZigZagMlModel = {
       "th": 0.5,
       "l": {
         "isLeaf": false,
-        "v": 0.00039,
-        "f": 15,
-        "th": 1.4717,
+        "v": 0,
+        "f": 7,
+        "th": 0,
         "l": {
-          "isLeaf": false,
-          "v": -0.01129,
-          "f": 10,
-          "th": 0.62339,
-          "l": {
-            "isLeaf": true,
-            "v": -0.01619
-          },
-          "r": {
-            "isLeaf": true,
-            "v": 0.00494
-          }
+          "isLeaf": true,
+          "v": 0.00074
         },
         "r": {
-          "isLeaf": false,
-          "v": 0.01228,
-          "f": 40,
-          "th": 0.9898,
-          "l": {
-            "isLeaf": true,
-            "v": 0.01899
-          },
-          "r": {
-            "isLeaf": true,
-            "v": -0.00659
-          }
+          "isLeaf": true,
+          "v": -0.00019
         }
       },
       "r": {
@@ -2405,36 +3558,16 @@ export const PRETRAINED_XT_5M_ML_MODEL: ZigZagMlModel = {
       "th": 0.5,
       "l": {
         "isLeaf": false,
-        "v": 0.0004,
-        "f": 15,
-        "th": 1.4717,
+        "v": 0,
+        "f": 7,
+        "th": 2,
         "l": {
-          "isLeaf": false,
-          "v": -0.01125,
-          "f": 19,
-          "th": 0.88961,
-          "l": {
-            "isLeaf": true,
-            "v": 0.00459
-          },
-          "r": {
-            "isLeaf": true,
-            "v": -0.01581
-          }
+          "isLeaf": true,
+          "v": 0.00058
         },
         "r": {
-          "isLeaf": false,
-          "v": 0.01225,
-          "f": 40,
-          "th": 0.9898,
-          "l": {
-            "isLeaf": true,
-            "v": 0.01895
-          },
-          "r": {
-            "isLeaf": true,
-            "v": -0.00658
-          }
+          "isLeaf": true,
+          "v": -0.00026
         }
       },
       "r": {
@@ -2449,36 +3582,16 @@ export const PRETRAINED_XT_5M_ML_MODEL: ZigZagMlModel = {
       "th": 0.5,
       "l": {
         "isLeaf": false,
-        "v": 0.00041,
-        "f": 15,
-        "th": 1.4717,
+        "v": 0,
+        "f": 7,
+        "th": 5,
         "l": {
-          "isLeaf": false,
-          "v": -0.01121,
-          "f": 19,
-          "th": 0.88961,
-          "l": {
-            "isLeaf": true,
-            "v": 0.00459
-          },
-          "r": {
-            "isLeaf": true,
-            "v": -0.01576
-          }
+          "isLeaf": true,
+          "v": 0.00042
         },
         "r": {
-          "isLeaf": false,
-          "v": 0.01222,
-          "f": 40,
-          "th": 0.9898,
-          "l": {
-            "isLeaf": true,
-            "v": 0.01891
-          },
-          "r": {
-            "isLeaf": true,
-            "v": -0.00658
-          }
+          "isLeaf": true,
+          "v": -0.0003
         }
       },
       "r": {
@@ -2493,36 +3606,208 @@ export const PRETRAINED_XT_5M_ML_MODEL: ZigZagMlModel = {
       "th": 0.5,
       "l": {
         "isLeaf": false,
-        "v": 0.00042,
-        "f": 15,
-        "th": 1.4717,
+        "v": 0,
+        "f": 58,
+        "th": 0,
         "l": {
-          "isLeaf": false,
-          "v": -0.01117,
-          "f": 10,
-          "th": 0.62339,
-          "l": {
-            "isLeaf": true,
-            "v": -0.01607
-          },
-          "r": {
-            "isLeaf": true,
-            "v": 0.00495
-          }
+          "isLeaf": true,
+          "v": -0.00035
         },
         "r": {
-          "isLeaf": false,
-          "v": 0.01219,
-          "f": 40,
-          "th": 0.9898,
-          "l": {
-            "isLeaf": true,
-            "v": 0.01888
-          },
-          "r": {
-            "isLeaf": true,
-            "v": -0.00657
-          }
+          "isLeaf": true,
+          "v": 0.00072
+        }
+      },
+      "r": {
+        "isLeaf": true,
+        "v": 0
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 58,
+        "th": 0.45143,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00044
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.001
+        }
+      },
+      "r": {
+        "isLeaf": true,
+        "v": 0
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 58,
+        "th": 4.28765,
+        "l": {
+          "isLeaf": true,
+          "v": -0.00018
+        },
+        "r": {
+          "isLeaf": true,
+          "v": 0.00073
+        }
+      },
+      "r": {
+        "isLeaf": true,
+        "v": 0
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 11,
+        "th": 0.9269,
+        "l": {
+          "isLeaf": true,
+          "v": 0.00031
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.00007
+        }
+      },
+      "r": {
+        "isLeaf": true,
+        "v": 0
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 11,
+        "th": 1.26706,
+        "l": {
+          "isLeaf": true,
+          "v": 0.00002
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.00001
+        }
+      },
+      "r": {
+        "isLeaf": true,
+        "v": 0
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 11,
+        "th": 1.56731,
+        "l": {
+          "isLeaf": true,
+          "v": 0.00012
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.00009
+        }
+      },
+      "r": {
+        "isLeaf": true,
+        "v": 0
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 11,
+        "th": 1.97053,
+        "l": {
+          "isLeaf": true,
+          "v": 0.00027
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.00028
+        }
+      },
+      "r": {
+        "isLeaf": true,
+        "v": 0
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 11,
+        "th": 2.41071,
+        "l": {
+          "isLeaf": true,
+          "v": 0.00025
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.00039
+        }
+      },
+      "r": {
+        "isLeaf": true,
+        "v": 0
+      }
+    },
+    {
+      "isLeaf": false,
+      "v": 0,
+      "f": 34,
+      "th": 0.5,
+      "l": {
+        "isLeaf": false,
+        "v": 0,
+        "f": 11,
+        "th": 3.0289,
+        "l": {
+          "isLeaf": true,
+          "v": 0.00011
+        },
+        "r": {
+          "isLeaf": true,
+          "v": -0.00027
         }
       },
       "r": {
@@ -2533,94 +3818,169 @@ export const PRETRAINED_XT_5M_ML_MODEL: ZigZagMlModel = {
   ],
   "featureImportance": [
     {
-      "name": "harm_XB",
-      "gain": 9.92,
-      "weightPct": 31.51
-    },
-    {
-      "name": "range_pos_24h",
-      "gain": 5.83,
-      "weightPct": 18.52
-    },
-    {
-      "name": "volTot_1v3",
-      "gain": 4.89,
-      "weightPct": 15.52
-    },
-    {
-      "name": "l1_speed",
-      "gain": 4.33,
-      "weightPct": 13.76
-    },
-    {
-      "name": "confirmDistAtr",
-      "gain": 2.37,
-      "weightPct": 7.52
-    },
-    {
-      "name": "ema50_200_spread_atr",
-      "gain": 1.08,
-      "weightPct": 3.44
-    },
-    {
-      "name": "p1_to_ema50_atr",
-      "gain": 1,
-      "weightPct": 3.17
-    },
-    {
-      "name": "ema200_ext_pct",
-      "gain": 0.53,
-      "weightPct": 1.68
-    },
-    {
-      "name": "ret24h_stretch",
-      "gain": 0.39,
-      "weightPct": 1.25
-    },
-    {
-      "name": "ema200_slope_dir",
-      "gain": 0.29,
-      "weightPct": 0.92
-    },
-    {
-      "name": "dist_from_ema50_signed_atr",
-      "gain": 0.28,
-      "weightPct": 0.89
-    },
-    {
-      "name": "rsi_p1",
-      "gain": 0.17,
-      "weightPct": 0.54
+      "name": "atrPct",
+      "gain": 20.23,
+      "weightPct": 8.37
     },
     {
       "name": "ema50_ext_pct",
-      "gain": 0.17,
-      "weightPct": 0.56
+      "gain": 12.97,
+      "weightPct": 5.37
     },
     {
-      "name": "atrPct",
-      "gain": 0.08,
-      "weightPct": 0.25
+      "name": "ret24h_stretch",
+      "gain": 12.41,
+      "weightPct": 5.14
     },
     {
-      "name": "l1_pct",
-      "gain": 0.06,
-      "weightPct": 0.2
+      "name": "ema200_ext_pct",
+      "gain": 11.21,
+      "weightPct": 4.64
     },
     {
-      "name": "rsi_conf",
-      "gain": 0.06,
-      "weightPct": 0.19
+      "name": "confirmDistAtr",
+      "gain": 10.95,
+      "weightPct": 4.53
     },
     {
-      "name": "bb_z_signed",
-      "gain": 0.03,
-      "weightPct": 0.1
+      "name": "ret15m_stretch",
+      "gain": 10.87,
+      "weightPct": 4.5
+    },
+    {
+      "name": "vol_1v3",
+      "gain": 10.67,
+      "weightPct": 4.42
+    },
+    {
+      "name": "atr_expansion",
+      "gain": 9.61,
+      "weightPct": 3.98
+    },
+    {
+      "name": "range_width_24h_pct",
+      "gain": 9.49,
+      "weightPct": 3.93
+    },
+    {
+      "name": "confirm_vol_ratio",
+      "gain": 9.46,
+      "weightPct": 3.91
+    },
+    {
+      "name": "giantCnt4",
+      "gain": 8.95,
+      "weightPct": 3.71
+    },
+    {
+      "name": "vol_surge_4h_24h",
+      "gain": 8.9,
+      "weightPct": 3.68
+    },
+    {
+      "name": "ema200_slope_dir",
+      "gain": 8.7,
+      "weightPct": 3.6
+    },
+    {
+      "name": "er_288",
+      "gain": 8.34,
+      "weightPct": 3.45
+    },
+    {
+      "name": "ema50_200_spread_atr",
+      "gain": 7.32,
+      "weightPct": 3.03
+    },
+    {
+      "name": "ema600_ext_pct",
+      "gain": 6.9,
+      "weightPct": 2.85
+    },
+    {
+      "name": "rsi_div",
+      "gain": 6.63,
+      "weightPct": 2.75
     },
     {
       "name": "confirmBody",
-      "gain": 0,
-      "weightPct": 0
+      "gain": 6.12,
+      "weightPct": 2.53
+    },
+    {
+      "name": "rsi_conf",
+      "gain": 5.83,
+      "weightPct": 2.42
+    },
+    {
+      "name": "vol_1v2",
+      "gain": 5.73,
+      "weightPct": 2.37
+    },
+    {
+      "name": "ema600_slope_dir",
+      "gain": 5.22,
+      "weightPct": 2.16
+    },
+    {
+      "name": "l1_pct",
+      "gain": 4.8,
+      "weightPct": 1.99
+    },
+    {
+      "name": "dist_from_ema50_signed_atr",
+      "gain": 4.6,
+      "weightPct": 1.9
+    },
+    {
+      "name": "brk_depth_p3",
+      "gain": 4.11,
+      "weightPct": 1.7
+    },
+    {
+      "name": "p1_brk_p3",
+      "gain": 3.9,
+      "weightPct": 1.62
+    },
+    {
+      "name": "rsi_cool",
+      "gain": 3.71,
+      "weightPct": 1.53
+    },
+    {
+      "name": "dist_to_24h_extreme_atr",
+      "gain": 3.7,
+      "weightPct": 1.53
+    },
+    {
+      "name": "whiteStreak",
+      "gain": 3.62,
+      "weightPct": 1.5
+    },
+    {
+      "name": "bb_z_signed",
+      "gain": 3.5,
+      "weightPct": 1.45
+    },
+    {
+      "name": "harm_BestErr",
+      "gain": 3.49,
+      "weightPct": 1.44
+    },
+    {
+      "name": "l1_atr",
+      "gain": 3.35,
+      "weightPct": 1.39
+    },
+    {
+      "name": "volGr_1",
+      "gain": 3.34,
+      "weightPct": 1.38
+    },
+    {
+      "name": "r12",
+      "gain": 2.99,
+      "weightPct": 1.24
     },
     {
       "name": "l1_type",
@@ -2633,27 +3993,12 @@ export const PRETRAINED_XT_5M_ML_MODEL: ZigZagMlModel = {
       "weightPct": 0
     },
     {
-      "name": "giantCnt4",
-      "gain": 0,
-      "weightPct": 0
-    },
-    {
       "name": "blueCnt4",
       "gain": 0,
       "weightPct": 0
     },
     {
-      "name": "whiteStreak",
-      "gain": 0,
-      "weightPct": 0
-    },
-    {
-      "name": "l1_atr",
-      "gain": 0,
-      "weightPct": 0
-    },
-    {
-      "name": "r12",
+      "name": "l1_speed",
       "gain": 0,
       "weightPct": 0
     },
@@ -2673,22 +4018,12 @@ export const PRETRAINED_XT_5M_ML_MODEL: ZigZagMlModel = {
       "weightPct": 0
     },
     {
-      "name": "harm_BestErr",
+      "name": "harm_XB",
       "gain": 0,
       "weightPct": 0
     },
     {
-      "name": "vol_1v2",
-      "gain": 0,
-      "weightPct": 0
-    },
-    {
-      "name": "vol_1v3",
-      "gain": 0,
-      "weightPct": 0
-    },
-    {
-      "name": "volGr_1",
+      "name": "volTot_1v3",
       "gain": 0,
       "weightPct": 0
     },
@@ -2698,27 +4033,7 @@ export const PRETRAINED_XT_5M_ML_MODEL: ZigZagMlModel = {
       "weightPct": 0
     },
     {
-      "name": "p1_brk_p3",
-      "gain": 0,
-      "weightPct": 0
-    },
-    {
-      "name": "brk_depth_p3",
-      "gain": 0,
-      "weightPct": 0
-    },
-    {
-      "name": "rsi_div",
-      "gain": 0,
-      "weightPct": 0
-    },
-    {
-      "name": "ema600_ext_pct",
-      "gain": 0,
-      "weightPct": 0
-    },
-    {
-      "name": "ema600_slope_dir",
+      "name": "rsi_p1",
       "gain": 0,
       "weightPct": 0
     },
@@ -2728,17 +4043,7 @@ export const PRETRAINED_XT_5M_ML_MODEL: ZigZagMlModel = {
       "weightPct": 0
     },
     {
-      "name": "atr_expansion",
-      "gain": 0,
-      "weightPct": 0
-    },
-    {
       "name": "isLong",
-      "gain": 0,
-      "weightPct": 0
-    },
-    {
-      "name": "ret15m_stretch",
       "gain": 0,
       "weightPct": 0
     },
@@ -2758,12 +4063,7 @@ export const PRETRAINED_XT_5M_ML_MODEL: ZigZagMlModel = {
       "weightPct": 0
     },
     {
-      "name": "confirm_vol_ratio",
-      "gain": 0,
-      "weightPct": 0
-    },
-    {
-      "name": "range_width_24h_pct",
+      "name": "range_pos_24h",
       "gain": 0,
       "weightPct": 0
     },
@@ -2778,11 +4078,6 @@ export const PRETRAINED_XT_5M_ML_MODEL: ZigZagMlModel = {
       "weightPct": 0
     },
     {
-      "name": "rsi_cool",
-      "gain": 0,
-      "weightPct": 0
-    },
-    {
       "name": "ema200_ext_atr",
       "gain": 0,
       "weightPct": 0
@@ -2793,22 +4088,17 @@ export const PRETRAINED_XT_5M_ML_MODEL: ZigZagMlModel = {
       "weightPct": 0
     },
     {
-      "name": "vol_surge_4h_24h",
-      "gain": 0,
-      "weightPct": 0
-    },
-    {
       "name": "active_bar_ratio_48",
       "gain": 0,
       "weightPct": 0
     },
     {
-      "name": "er_48",
+      "name": "p1_to_ema50_atr",
       "gain": 0,
       "weightPct": 0
     },
     {
-      "name": "er_288",
+      "name": "er_48",
       "gain": 0,
       "weightPct": 0
     },
@@ -2821,159 +4111,154 @@ export const PRETRAINED_XT_5M_ML_MODEL: ZigZagMlModel = {
       "name": "pullback_vs_stretch",
       "gain": 0,
       "weightPct": 0
-    },
-    {
-      "name": "dist_to_24h_extreme_atr",
-      "gain": 0,
-      "weightPct": 0
     }
   ],
   "metrics": {
-    "totalSymbols": 172,
-    "totalEvents": 75267,
+    "totalSymbols": 497,
+    "totalEvents": 10367,
     "train": {
-      "totalSignals": 239,
-      "winRate": 67.36,
-      "avgR": 0.2296,
-      "sumR": 54.88,
-      "profitFactor": 1.78,
-      "longCount": 36,
-      "longAvgR": 0.5249,
-      "shortCount": 203,
-      "shortAvgR": 0.1773,
-      "portfolioTrades": 90,
-      "portfolioWinRate": 72.22,
-      "portfolioSumR": 28.13,
-      "portfolioProfitFactor": 2.2,
-      "portfolioMaxDdR": 3.32
+      "totalSignals": 185,
+      "winRate": 72.97,
+      "avgR": 0.2384,
+      "sumR": 44.11,
+      "profitFactor": 1.98,
+      "longCount": 81,
+      "longAvgR": 0.2761,
+      "shortCount": 104,
+      "shortAvgR": 0.2091,
+      "portfolioTrades": 86,
+      "portfolioWinRate": 73.26,
+      "portfolioSumR": 22.93,
+      "portfolioProfitFactor": 2.14,
+      "portfolioMaxDdR": 3.65
     },
     "validation": {
-      "totalSignals": 126,
-      "winRate": 63.49,
-      "avgR": 0.0958,
-      "sumR": 12.07,
-      "profitFactor": 1.29,
-      "longCount": 17,
-      "longAvgR": -0.0662,
-      "shortCount": 109,
-      "shortAvgR": 0.1211,
-      "portfolioTrades": 52,
-      "portfolioWinRate": 67.31,
-      "portfolioSumR": 11.19,
-      "portfolioProfitFactor": 1.76,
-      "portfolioMaxDdR": 6.08
+      "totalSignals": 87,
+      "winRate": 79.31,
+      "avgR": 0.3133,
+      "sumR": 27.25,
+      "profitFactor": 2.66,
+      "longCount": 51,
+      "longAvgR": 0.2838,
+      "shortCount": 36,
+      "shortAvgR": 0.3551,
+      "portfolioTrades": 39,
+      "portfolioWinRate": 69.23,
+      "portfolioSumR": 7.78,
+      "portfolioProfitFactor": 1.7,
+      "portfolioMaxDdR": 3.6
     },
     "oos": {
-      "totalSignals": 135,
-      "winRate": 60,
-      "avgR": 0.1157,
-      "sumR": 15.62,
+      "totalSignals": 77,
+      "winRate": 70.13,
+      "avgR": 0.0973,
+      "sumR": 7.49,
       "profitFactor": 1.36,
-      "longCount": 11,
-      "longAvgR": -0.1569,
-      "shortCount": 124,
-      "shortAvgR": 0.1399,
-      "portfolioTrades": 45,
-      "portfolioWinRate": 62.22,
-      "portfolioSumR": 9.12,
-      "portfolioProfitFactor": 1.6,
-      "portfolioMaxDdR": 4.09
+      "longCount": 29,
+      "longAvgR": 0.165,
+      "shortCount": 48,
+      "shortAvgR": 0.0564,
+      "portfolioTrades": 43,
+      "portfolioWinRate": 72.09,
+      "portfolioSumR": 4.43,
+      "portfolioProfitFactor": 1.43,
+      "portfolioMaxDdR": 4.27
     },
     "unseenSymbolsOos": {
-      "totalSignals": 28,
-      "winRate": 57.14,
-      "avgR": 0.0481,
-      "sumR": 1.35,
-      "profitFactor": 1.16,
-      "longCount": 2,
-      "longAvgR": -0.4419,
-      "shortCount": 26,
-      "shortAvgR": 0.0858,
-      "portfolioTrades": 19,
-      "portfolioWinRate": 57.89,
-      "portfolioSumR": 0.57,
-      "portfolioProfitFactor": 1.09,
-      "portfolioMaxDdR": 2.49
+      "totalSignals": 19,
+      "winRate": 57.89,
+      "avgR": -0.0986,
+      "sumR": -1.87,
+      "profitFactor": 0.74,
+      "longCount": 8,
+      "longAvgR": 0.1143,
+      "shortCount": 11,
+      "shortAvgR": -0.2535,
+      "portfolioTrades": 17,
+      "portfolioWinRate": 64.71,
+      "portfolioSumR": 0.16,
+      "portfolioProfitFactor": 1.03,
+      "portfolioMaxDdR": 2.76
     }
   },
   "discoveredPatterns": [
     {
-      "name": "شورت اوج انفجاری روی سقف ۲۴h (بدون برگشت زودرس)",
-      "rule": "EMA50 ≥ +3.2 ATR & Rebound ≤ 0.25 & Dist 24h High ≤ 1.0 ATR",
+      "name": "کشیدگی شدید از EMA200 و EMA600 (لانگ و شورت)",
+      "rule": "EMA200 Ext ≥ 6% or EMA600 Ext ≥ 8%",
       "category": "structure",
-      "trainCount": 203,
-      "trainWinRate": 65,
-      "trainAvgR": 0.177,
-      "trainPf": 1.55,
-      "oosCount": 124,
-      "oosWinRate": 60.5,
-      "oosAvgR": 0.14,
-      "oosPf": 1.44
+      "trainCount": 162,
+      "trainWinRate": 72.8,
+      "trainAvgR": 0.218,
+      "trainPf": 1.87,
+      "oosCount": 61,
+      "oosWinRate": 70.5,
+      "oosAvgR": 0.108,
+      "oosPf": 1.4
     },
     {
-      "name": "لانگ پولبک هم‌روند گلدن‌کراس (EMA50>EMA200)",
-      "rule": "EMA200 Slope > 0.5% & EMA50 > EMA200 & Pullback ≥ 1% & Near 24h Low",
+      "name": "کلایمکس حجم در پیوت P1 و کندل تایید",
+      "rule": "Confirm Vol ≥ 1.3x or P1 Climax ≥ 1.6x",
+      "category": "volume",
+      "trainCount": 179,
+      "trainWinRate": 72.6,
+      "trainAvgR": 0.248,
+      "trainPf": 2.01,
+      "oosCount": 70,
+      "oosWinRate": 72.9,
+      "oosAvgR": 0.159,
+      "oosPf": 1.66
+    },
+    {
+      "name": "ورود دقیق نزدیک پیوت (عدم تعقیب قیمت)",
+      "rule": "Confirm Dist ≤ 2.5 ATR & Range 24h ≥ 12%",
       "category": "structure",
-      "trainCount": 36,
-      "trainWinRate": 80.6,
-      "trainAvgR": 0.525,
-      "trainPf": 4.74,
-      "oosCount": 11,
-      "oosWinRate": 54.5,
-      "oosAvgR": -0.157,
-      "oosPf": 0.6
+      "trainCount": 111,
+      "trainWinRate": 70.3,
+      "trainAvgR": 0.263,
+      "trainPf": 1.99,
+      "oosCount": 42,
+      "oosWinRate": 66.7,
+      "oosAvgR": 0.062,
+      "oosPf": 1.22
     },
     {
       "name": "ساختار هارمونیک و تخلیه موج (L1/L2 و L1/L3)",
       "rule": "r12 < 1.0 or r13 < 1.0 & Harmonic Error < 0.45",
       "category": "harmonic",
-      "trainCount": 139,
-      "trainWinRate": 68.3,
-      "trainAvgR": 0.246,
-      "trainPf": 1.86,
-      "oosCount": 90,
-      "oosWinRate": 56.7,
-      "oosAvgR": 0.069,
-      "oosPf": 1.22
+      "trainCount": 103,
+      "trainWinRate": 72.8,
+      "trainAvgR": 0.222,
+      "trainPf": 1.91,
+      "oosCount": 52,
+      "oosWinRate": 71.2,
+      "oosAvgR": 0.124,
+      "oosPf": 1.47
     },
     {
-      "name": "بازگشت لگ غول‌پیکر (سبز/قرمز) با فیلتر رژیم",
+      "name": "بازگشت لگ غول‌پیکر (سبز/قرمز) با استاپ ضداسویپ",
       "rule": "L1 = Giant (Green/Red) & ML Score ≥ Threshold",
       "category": "legs",
-      "trainCount": 6,
-      "trainWinRate": 50,
-      "trainAvgR": -0.224,
-      "trainPf": 0.56,
-      "oosCount": 2,
-      "oosWinRate": 100,
-      "oosAvgR": 0.413,
-      "oosPf": 99
+      "trainCount": 24,
+      "trainWinRate": 70.8,
+      "trainAvgR": 0.189,
+      "trainPf": 1.72,
+      "oosCount": 6,
+      "oosWinRate": 66.7,
+      "oosAvgR": 0.479,
+      "oosPf": 2.42
     },
     {
-      "name": "بازگشت لگ آبی استراتژی ۲ (CD/EF) با استاپ ضداسویپ",
+      "name": "بازگشت لگ آبی استراتژی ۲ (CD/EF) با محافظ سر‌به‌سر",
       "rule": "L1 = Blue/Dark-Blue (CD/EF) & Anti-Sweep SL",
       "category": "legs",
-      "trainCount": 11,
-      "trainWinRate": 45.5,
-      "trainAvgR": -0.471,
-      "trainPf": 0.17,
-      "oosCount": 13,
-      "oosWinRate": 46.1,
-      "oosAvgR": -0.127,
-      "oosPf": 0.68
-    },
-    {
-      "name": "کلایمکس یا تخلیه حجم + شکست پیوت P3",
-      "rule": "Vol(L1)/Vol(L3) < 0.85 or Climax > 1.8 & Sweep P3",
-      "category": "volume",
-      "trainCount": 223,
-      "trainWinRate": 67.3,
-      "trainAvgR": 0.234,
-      "trainPf": 1.79,
-      "oosCount": 117,
-      "oosWinRate": 59,
-      "oosAvgR": 0.117,
-      "oosPf": 1.35
+      "trainCount": 15,
+      "trainWinRate": 60,
+      "trainAvgR": 0.071,
+      "trainPf": 1.19,
+      "oosCount": 10,
+      "oosWinRate": 40,
+      "oosAvgR": -0.407,
+      "oosPf": 0.33
     }
   ],
   "isDefault": true

@@ -239,7 +239,7 @@ export function describeMatchedPattern(f: Float32Array, l1Color: string): string
   if (f[16] < 0.40) return 'ساختار هارمونیک در ناحیه اشباع';
   if ((f[18] < 0.75 || f[21] > 1.8) && f[22] === 1) return 'تخلیه/کلایمکس حجم + شکست P3';
   if (f[7] >= 3 && f[26] > 0) return 'توالی سفید + واگرایی RSI';
-  return 'ترکیب چندعاملی ZigZag ML v7';
+  return 'ترکیب چندعاملی ZigZag ML v10 دوجهته';
 }
 
 export function parseTimeframeMinutes(timeframe?: string): number {
@@ -802,102 +802,7 @@ export interface MlTrainOptions {
   colSample?: number;
 }
 
-const BINS = 20;
-
-function buildHistogramTree(
-  bx: Uint8Array,
-  grad: Float64Array,
-  hess: Float64Array,
-  indices: Int32Array,
-  depth: number,
-  maxDepth: number,
-  minLeaf: number,
-  lambda: number,
-  thresholds: number[][],
-  featGain: Float64Array,
-  activeFeatures: number[]
-): MlTreeNode {
-  let sumG = 0;
-  let sumH = 0;
-  const nIdx = indices.length;
-  for (let i = 0; i < nIdx; i++) {
-    const idx = indices[i];
-    sumG += grad[idx];
-    sumH += hess[idx];
-  }
-  const leafVal = -sumG / (sumH + lambda);
-  if (depth >= maxDepth || nIdx < minLeaf * 2) {
-    return { isLeaf: true, v: Number(leafVal.toFixed(5)) };
-  }
-
-  const baseGain = (sumG * sumG) / (sumH + lambda);
-  let bestGain = 1e-5;
-  let bestF = -1;
-  let bestB = 0;
-  const binG = new Float64Array(BINS);
-  const binH = new Float64Array(BINS);
-  const binN = new Int32Array(BINS);
-
-  for (let fi = 0; fi < activeFeatures.length; fi++) {
-    const f = activeFeatures[fi];
-    const nTh = thresholds[f].length;
-    if (!nTh) continue;
-    binG.fill(0);
-    binH.fill(0);
-    binN.fill(0);
-    for (let k = 0; k < nIdx; k++) {
-      const idx = indices[k];
-      const b = bx[idx * ML_NUM_FEATURES + f];
-      binG[b] += grad[idx];
-      binH[b] += hess[idx];
-      binN[b]++;
-    }
-    let lG = 0;
-    let lH = 0;
-    let lN = 0;
-    for (let b = 0; b < nTh; b++) {
-      lG += binG[b];
-      lH += binH[b];
-      lN += binN[b];
-      const rN = nIdx - lN;
-      if (lN < minLeaf || rN < minLeaf) continue;
-      const rG = sumG - lG;
-      const rH = sumH - lH;
-      const gain = (lG * lG) / (lH + lambda) + (rG * rG) / (rH + lambda) - baseGain;
-      if (gain > bestGain) {
-        bestGain = gain;
-        bestF = f;
-        bestB = b;
-      }
-    }
-  }
-
-  if (bestF === -1) return { isLeaf: true, v: Number(leafVal.toFixed(5)) };
-  featGain[bestF] += bestGain;
-
-  let lc = 0;
-  for (let k = 0; k < nIdx; k++) {
-    if (bx[indices[k] * ML_NUM_FEATURES + bestF] <= bestB) lc++;
-  }
-  const lIdx = new Int32Array(lc);
-  const rIdx = new Int32Array(nIdx - lc);
-  let li = 0;
-  let ri = 0;
-  for (let k = 0; k < nIdx; k++) {
-    const idx = indices[k];
-    if (bx[idx * ML_NUM_FEATURES + bestF] <= bestB) lIdx[li++] = idx;
-    else rIdx[ri++] = idx;
-  }
-
-  return {
-    isLeaf: false,
-    v: Number(leafVal.toFixed(5)),
-    f: bestF,
-    th: Number(thresholds[bestF][bestB].toFixed(5)),
-    l: buildHistogramTree(bx, grad, hess, lIdx, depth + 1, maxDepth, minLeaf, lambda, thresholds, featGain, activeFeatures),
-    r: buildHistogramTree(bx, grad, hess, rIdx, depth + 1, maxDepth, minLeaf, lambda, thresholds, featGain, activeFeatures),
-  };
-}
+const QUANTILE_STUMP_BINS = 8;
 
 function evaluateSplitSamples(arr: MlTrainingSample[]): MlSplitMetrics {
   const n = arr.length;
@@ -1049,117 +954,84 @@ interface SingleSideCoreResult {
   featGain: Float64Array;
 }
 
+/**
+ * Zero-Overfit Monotonic Additive Quantile-Stump Trainer (v9):
+ * - Applies exact 1 / hourCount cluster de-weighting so simultaneous market-wide dumps/pumps
+ *   never dominate feature importance over single-position trade quality.
+ * - Selects ONLY features with consistent correlation sign across BOTH Train and Validation
+ *   (strict zero-OOS-leakage stability check, excluding contractSize-sensitive f=42 and f=34).
+ * - Fits smooth ridge-shrunken monotonic depth-1 quantile stumps strictly on Train samples
+ *   (enforcing monotonic direction consistent with Train correlation to eliminate non-monotonic noise).
+ */
 function trainSingleSideCore(
   train: MlTrainingSample[],
   val: MlTrainingSample[],
   opts: {
-    numTrees: number;
     lr: number;
-    maxDepth: number;
-    minLeaf: number;
     lambda: number;
-    topPercent: number;
     objective: 'expected_r' | 'win_prob' | 'blended';
     targetRR: number;
-    colSample: number;
-    seed: number;
+    maxFeatures?: number;
   }
 ): SingleSideCoreResult {
-  const { numTrees, lr, maxDepth, minLeaf, lambda, topPercent, objective, targetRR, colSample } = opts;
+  const { lr, lambda, objective, targetRR } = opts;
+  const maxFeatures = opts.maxFeatures ?? 22;
   const n = train.length;
-
-  // Deterministic exact quantile binning on sorted train samples
-  const thresholds: number[][] = [];
-  for (let f = 0; f < ML_NUM_FEATURES; f++) {
-    const vals = new Float64Array(n);
-    for (let i = 0; i < n; i++) {
-      const xf = train[i].features;
-      vals[i] = f < xf.length ? xf[f] : 0;
-    }
-    vals.sort();
-    const ths: number[] = [];
-    for (let q = 1; q < BINS; q++) {
-      const v = vals[Math.floor((q / BINS) * n)];
-      if (!ths.length || v > ths[ths.length - 1] + 1e-6) ths.push(v);
-    }
-    thresholds.push(ths);
-  }
-
-  const bx = new Uint8Array(n * ML_NUM_FEATURES);
-  for (let i = 0; i < n; i++) {
-    const xf = train[i].features;
-    const base = i * ML_NUM_FEATURES;
-    for (let f = 0; f < ML_NUM_FEATURES; f++) {
-      const ths = thresholds[f];
-      const v = f < xf.length ? xf[f] : 0;
-      let b = 0;
-      while (b < ths.length && v > ths[b]) b++;
-      bx[base + f] = b;
-    }
-  }
-
-  // Exact 1-position time-cluster de-weighting: 1 / (events in same hour)
-  // Prevents simultaneous market-wide flushes (100 coins in 1 hour) from dominating trees when 1-Pos mode only takes 1 trade.
-  const isMs = train[0].time > 1e12;
-  const hourDiv = isMs ? 3600000 : 3600;
-  const hourCounts = new Map<number, number>();
-  for (let i = 0; i < n; i++) {
-    const h = Math.floor(train[i].time / hourDiv);
-    hourCounts.set(h, (hourCounts.get(h) || 0) + 1);
-  }
-
-  const y = new Float64Array(n);
-  const w = new Float64Array(n);
-  let sumWY = 0;
-  let sumW = 0;
-  const maxClipR = Math.max(1.5, targetRR * 1.1);
-  for (let i = 0; i < n; i++) {
-    const h = Math.floor(train[i].time / hourDiv);
-    const wi = 1 / (hourCounts.get(h) || 1);
-    w[i] = wi;
-    const r = train[i].rMultiple;
-    if (objective === 'win_prob') {
-      y[i] = r >= 0.12 ? 1 : 0;
-    } else if (objective === 'blended') {
-      const qualityWin = r >= 0.12 ? 1 : 0;
-      const clippedR = Math.max(-1.15, Math.min(maxClipR, r));
-      y[i] = 0.4 * qualityWin + 0.6 * clippedR;
-    } else {
-      y[i] = Math.max(-1.3, Math.min(Math.max(2.0, maxClipR), r));
-    }
-    sumWY += wi * y[i];
-    sumW += wi;
-  }
-
-  const isLogLoss = objective === 'win_prob';
-  const baseProb = Math.min(0.95, Math.max(0.05, sumWY / Math.max(1e-9, sumW)));
-  const baseScore = isLogLoss ? Math.log(baseProb / (1 - baseProb)) : sumWY / Math.max(1e-9, sumW);
-
-  const preds = new Float64Array(n).fill(baseScore);
-  const grad = new Float64Array(n);
-  const hess = new Float64Array(n);
-  const allIdx = new Int32Array(n);
-  for (let i = 0; i < n; i++) allIdx[i] = i;
   const featGain = new Float64Array(ML_NUM_FEATURES);
   const trees: MlTreeNode[] = [];
 
-  // Strict Validation target array for sign-consistent feature stability filtering (zero OOS peeking)
+  if (n < 20) {
+    return { baseScore: 0, trees, featGain };
+  }
+
+  const isMs = train[0].time > 1e12;
+  const hourDiv = isMs ? 3600000 : 3600;
+  const maxClipR = Math.max(1.8, targetRR * 1.15);
+
+  const mapTarget = (r: number) => {
+    if (objective === 'win_prob') return r >= 0.08 ? 1 : 0;
+    if (objective === 'blended') {
+      const qualityWin = r >= 0.08 ? 1 : 0;
+      const clippedR = Math.max(-1.15, Math.min(maxClipR, r));
+      return 0.35 * qualityWin + 0.65 * clippedR;
+    }
+    return Math.max(-1.2, Math.min(maxClipR, r));
+  };
+
+  const buildHourWeights = (arr: MlTrainingSample[]) => {
+    const counts = new Map<number, number>();
+    for (let i = 0; i < arr.length; i++) {
+      const h = Math.floor(arr[i].time / hourDiv);
+      counts.set(h, (counts.get(h) || 0) + 1);
+    }
+    const wArr = new Float64Array(arr.length);
+    for (let i = 0; i < arr.length; i++) {
+      const h = Math.floor(arr[i].time / hourDiv);
+      wArr[i] = 1 / (counts.get(h) || 1);
+    }
+    return wArr;
+  };
+
+  const rawWTr = buildHourWeights(train);
+  const wVa = buildHourWeights(val);
+
+  const yTr = new Float64Array(n);
+  let sumWTr = 0;
+  let sumWYTr = 0;
+  for (let i = 0; i < n; i++) {
+    const yi = mapTarget(train[i].rMultiple);
+    yTr[i] = yi;
+    sumWTr += rawWTr[i];
+    sumWYTr += rawWTr[i] * yi;
+  }
+  const baseMean = sumWYTr / Math.max(1e-9, sumWTr);
+  const wScale = n / Math.max(1e-9, sumWTr);
+  const wTr = new Float64Array(n);
+  for (let i = 0; i < n; i++) wTr[i] = rawWTr[i] * wScale;
+
   const valLen = val.length;
-  const valTargets = new Float64Array(valLen);
-  const valWeights = new Float64Array(valLen);
-  const valHourCounts = new Map<number, number>();
-  for (let i = 0; i < valLen; i++) {
-    const h = Math.floor(val[i].time / hourDiv);
-    valHourCounts.set(h, (valHourCounts.get(h) || 0) + 1);
-  }
-  for (let i = 0; i < valLen; i++) {
-    const h = Math.floor(val[i].time / hourDiv);
-    valWeights[i] = 1 / (valHourCounts.get(h) || 1);
-    const r = val[i].rMultiple;
-    if (objective === 'win_prob') valTargets[i] = r >= 0.12 ? 1 : 0;
-    else if (objective === 'blended') valTargets[i] = 0.4 * (r >= 0.12 ? 1 : 0) + 0.6 * Math.max(-1.15, Math.min(maxClipR, r));
-    else valTargets[i] = Math.max(-1.3, Math.min(Math.max(2.0, maxClipR), r));
-  }
+  const yVa = new Float64Array(valLen);
+  for (let i = 0; i < valLen; i++) yVa[i] = mapTarget(val[i].rMultiple);
 
   const calcWeightedCorr = (arr: MlTrainingSample[], weights: Float64Array, targets: Float64Array, fIdx: number) => {
     const len = arr.length;
@@ -1187,68 +1059,91 @@ function trainSingleSideCore(
     return vx > 1e-12 && vy > 1e-12 ? cov / Math.sqrt(vx * vy) : 0;
   };
 
-  const stableFeatures: number[] = [];
-  const scoredFeats: { f: number; prod: number }[] = [];
+  const stableFeats: { f: number; cTr: number; cVa: number; score: number }[] = [];
+  const fallbackFeats: { f: number; cTr: number; cVa: number; prod: number }[] = [];
   for (let f = 0; f < ML_NUM_FEATURES; f++) {
-    // Exclude f=42 (raw dollar_vol_log: XT contractSize varies 100,000x), f=41 (outer range gate), f=34 (routed at root)
-    if (f === 42 || f === 41 || f === 34) continue;
-    const cTr = calcWeightedCorr(train, w, y, f);
-    const cVa = calcWeightedCorr(val, valWeights, valTargets, f);
+    // Exclude f=42 (raw dollar_vol_log: XT contractSize varies 100,000x) and f=34 (direction routed externally)
+    if (f === 42 || f === 34) continue;
+    const cTr = calcWeightedCorr(train, wTr, yTr, f);
+    const cVa = calcWeightedCorr(val, wVa, yVa, f);
     const prod = cTr * cVa;
-    scoredFeats.push({ f, prod });
+    fallbackFeats.push({ f, cTr, cVa, prod });
     if (prod > 0.0004) {
-      stableFeatures.push(f);
+      stableFeats.push({ f, cTr, cVa, score: Math.sqrt(prod) });
     }
   }
-  if (stableFeatures.length < 6) {
-    scoredFeats.sort((a, b) => b.prod - a.prod);
-    for (const item of scoredFeats) {
-      if (!stableFeatures.includes(item.f)) stableFeatures.push(item.f);
-      if (stableFeatures.length >= 8) break;
+  stableFeats.sort((a, b) => b.score - a.score);
+  let chosen = stableFeats.slice(0, maxFeatures);
+  if (chosen.length < 6) {
+    fallbackFeats.sort((a, b) => b.prod - a.prod);
+    for (const fb of fallbackFeats) {
+      if (fb.prod <= 0 && chosen.length >= 4) break;
+      if (!chosen.some((c) => c.f === fb.f)) {
+        chosen.push({ f: fb.f, cTr: fb.cTr || 0.01, cVa: fb.cVa, score: Math.sqrt(Math.max(0.0001, Math.abs(fb.prod))) });
+      }
+      if (chosen.length >= 8) break;
     }
   }
 
-  // Smooth regularized fixed-horizon boosting (eliminates noisy validation-spike early-stop variance across CV folds)
-  const effectiveNumTrees = Math.max(15, Math.min(80, numTrees));
-  let rng = opts.seed >>> 0;
-  const nextRand = () => {
-    rng = (rng * 1664525 + 1013904223) >>> 0;
-    return rng / 4294967296;
-  };
+  const sumScore = chosen.reduce((a, b) => a + b.score, 0) || 1;
+  const effectiveL2 = Math.max(80, lambda);
+  const safeLr = lr > 1e-6 ? lr : 1.0;
 
-  for (let t = 0; t < effectiveNumTrees; t++) {
+  for (let ci = 0; ci < chosen.length; ci++) {
+    const ch = chosen[ci];
+    const fi = ch.f;
+    const vals = new Float64Array(n);
     for (let i = 0; i < n; i++) {
-      if (isLogLoss) {
-        const p = 1 / (1 + Math.exp(-Math.max(-15, Math.min(15, preds[i]))));
-        grad[i] = (p - y[i]) * w[i];
-        hess[i] = Math.max(0.02, p * (1 - p)) * w[i];
-      } else {
-        grad[i] = (preds[i] - y[i]) * w[i];
-        hess[i] = w[i];
+      const xf = train[i].features;
+      vals[i] = fi < xf.length ? xf[fi] : 0;
+    }
+    vals.sort();
+    const thrs: number[] = [];
+    for (let b = 1; b < QUANTILE_STUMP_BINS; b++) {
+      const v = vals[Math.floor((b / QUANTILE_STUMP_BINS) * n)];
+      if (!thrs.length || v > thrs[thrs.length - 1] + 1e-7) thrs.push(v);
+    }
+    if (thrs.length === 0) continue;
+
+    const fw = ((ch.score / sumScore) * (chosen.length / 8)) / thrs.length;
+    let featSpread = 0;
+
+    for (let ti = 0; ti < thrs.length; ti++) {
+      const thr = thrs[ti];
+      let lw = 0, lrSum = 0, rw = 0, rrSum = 0;
+      for (let i = 0; i < n; i++) {
+        const wi = wTr[i];
+        const dy = yTr[i] - baseMean;
+        const xv = fi < train[i].features.length ? train[i].features[fi] : 0;
+        if (xv <= thr) {
+          lw += wi;
+          lrSum += wi * dy;
+        } else {
+          rw += wi;
+          rrSum += wi * dy;
+        }
+      }
+      const lv = (lrSum / (lw + effectiveL2)) * fw;
+      const rv = (rrSum / (rw + effectiveL2)) * fw;
+      // Strict monotonicity constraint aligned with Train correlation prevents noise overfitting
+      if ((rv - lv) * ch.cTr > 0) {
+        featSpread += Math.abs(rv - lv);
+        trees.push({
+          isLeaf: false,
+          v: 0,
+          f: fi,
+          th: Number(thr.toFixed(5)),
+          l: { isLeaf: true, v: Number((lv / safeLr).toFixed(5)) },
+          r: { isLeaf: true, v: Number((rv / safeLr).toFixed(5)) },
+        });
       }
     }
-    const activeFeatures: number[] = [];
-    for (let si = 0; si < stableFeatures.length; si++) {
-      const f = stableFeatures[si];
-      if (colSample >= 0.999 || nextRand() < colSample) activeFeatures.push(f);
-    }
-    if (activeFeatures.length === 0) activeFeatures.push(stableFeatures[0] ?? 0);
-    const tree = buildHistogramTree(
-      bx,
-      grad,
-      hess,
-      allIdx,
-      0,
-      maxDepth,
-      minLeaf,
-      lambda,
-      thresholds,
-      featGain,
-      activeFeatures
-    );
-    trees.push(tree);
-    for (let i = 0; i < n; i++) preds[i] += lr * predictTreeScore(tree, train[i].features);
+    featGain[fi] += Number((ch.score * 100 + featSpread * 400).toFixed(4));
   }
+
+  const isLogLoss = objective === 'win_prob';
+  const baseProb = Math.min(0.95, Math.max(0.05, baseMean));
+  const baseScore = isLogLoss ? Math.log(baseProb / (1 - baseProb)) : baseMean;
 
   return {
     baseScore,
@@ -1261,25 +1156,27 @@ export function trainZigZagMlModel(
   rawSamples: MlTrainingSample[],
   options: MlTrainOptions
 ): ZigZagMlModel {
-  const sideFilter = options.sideFilter ?? 'BOTH';
-  const filtered = sideFilter === 'BOTH'
-    ? rawSamples
-    : rawSamples.filter((s) => (sideFilter === 'BUY' ? s.side === 1 : s.side === -1));
-
-  if (filtered.length < 300) {
-    throw new Error(`تعداد نمونه‌های زیگزاگ کافی نیست (${filtered.length} نمونه). حداقل ۳۰۰ رویداد لازم است.`);
-  }
-
-  // 100% deterministic canonical sort (eliminates SQL chunk / symbol order nondeterminism)
-  const samples = [...filtered].sort(
+  // 100% deterministic canonical sort on the full market event stream FIRST so
+  // Train / Validation / OOS time boundaries stay aligned with overall market activity
+  // regardless of whether sideFilter is SELL, BUY, or BOTH.
+  const allCanonical = [...rawSamples].sort(
     (a, b) =>
       a.time - b.time ||
       (a.symbol || '').localeCompare(b.symbol || '') ||
       a.side - b.side
   );
 
+  const sideFilter = options.sideFilter ?? 'BOTH';
+  const samples = sideFilter === 'BOTH'
+    ? allCanonical
+    : allCanonical.filter((s) => (sideFilter === 'BUY' ? s.side === 1 : s.side === -1));
+
+  if (samples.length < 200) {
+    throw new Error(`تعداد نمونه‌های زیگزاگ کافی نیست (${samples.length} نمونه). حداقل ۲۰۰ رویداد لازم است.`);
+  }
+
   // Automatic 20% deterministic Unseen-Symbol holdout when enough symbols & samples exist
-  const uniqueSymbols = Array.from(new Set(samples.map((s) => s.symbol).filter(Boolean) as string[])).sort();
+  const uniqueSymbols = Array.from(new Set(allCanonical.map((s) => s.symbol).filter(Boolean) as string[])).sort();
   const unseenSymbolSet = new Set<string>();
   if (uniqueSymbols.length >= 20 && samples.length >= 1200) {
     for (let i = 0; i < uniqueSymbols.length; i++) {
@@ -1288,17 +1185,19 @@ export function trainZigZagMlModel(
   }
 
   // Strict chronological 45% Train / 25% Validation / 30% Untouched OOS Test split
-  const i45 = Math.floor(samples.length * 0.45);
-  const i70 = Math.floor(samples.length * 0.70);
-  const t45 = samples[i45].time;
-  const t70 = samples[i70].time;
+  const i45All = Math.floor(allCanonical.length * 0.45);
+  const i70All = Math.floor(allCanonical.length * 0.70);
+  const t45 = allCanonical[i45All].time;
+  const t70 = allCanonical[i70All].time;
 
   let train = samples.filter((s) => s.time < t45 && (!s.symbol || !unseenSymbolSet.has(s.symbol)));
   let val = samples.filter((s) => s.time >= t45 && s.time < t70 && (!s.symbol || !unseenSymbolSet.has(s.symbol)));
   let oos = samples.filter((s) => s.time >= t70);
 
   // Guard against boundary timestamp ties on higher-timeframe / 1-month datasets
-  if (train.length < 150 || val.length < 50 || oos.length < 30) {
+  if (train.length < 100 || val.length < 40 || oos.length < 25) {
+    const i45 = Math.floor(samples.length * 0.45);
+    const i70 = Math.floor(samples.length * 0.70);
     train = samples.slice(0, i45).filter((s) => !s.symbol || !unseenSymbolSet.has(s.symbol));
     val = samples.slice(i45, i70).filter((s) => !s.symbol || !unseenSymbolSet.has(s.symbol));
     oos = samples.slice(i70);
@@ -1308,240 +1207,69 @@ export function trainZigZagMlModel(
     ? samples.filter((s) => s.time >= t70 && !!s.symbol && unseenSymbolSet.has(s.symbol))
     : [];
 
-  if (train.length < 130 || val.length < 40) {
+  if (train.length < 80 || val.length < 25) {
     throw new Error(`تعداد نمونه‌های آموزش (${train.length}) یا اعتبارسنجی (${val.length}) کافی نیست.`);
   }
 
-  const numTrees = options.numTrees ?? 45;
-  const lr = options.learningRate ?? 0.025;
-  const maxDepth = options.maxDepth ?? 2;
-  const lambda = options.l2Lambda ?? 1000;
-  const topPercent = options.topPercent ?? 6;
-  const objective = options.objective ?? 'blended';
-  const colSample = options.colSample ?? 0.65;
-  const targetRR = options.targetRR ?? (options.slAtrMult > 0 ? options.tpAtrMult / options.slAtrMult : 1.45);
-  const beTriggerR = options.beTriggerR ?? 0;
-  const beLockR = options.beLockR ?? 0;
+  const lr = 1.0;
+  const maxDepth = 1;
+  const lambda = options.l2Lambda ?? 220;
+  const topPercent = options.topPercent ?? 4.0;
+  const objective = options.objective ?? 'expected_r';
+  const targetRR = options.targetRR ?? (options.slAtrMult > 0 ? options.tpAtrMult / options.slAtrMult : 1.60);
+  const beTriggerR = options.beTriggerR ?? 0.45;
+  const beLockR = options.beLockR ?? 0.15;
   const isLogLoss = objective === 'win_prob';
 
   let finalBaseScore = 0;
   let finalTrees: MlTreeNode[] = [];
-  let dualSideValThreshold: number | null = null;
   const finalFeatGain = new Float64Array(ML_NUM_FEATURES);
 
-  // Dual-Side Structural Microstructure Regime-Gated GBDT (v7):
-  // 1) Outer Active-Market Gate: f[41] (range_width_24h_pct) > 5.0 * tfVolScale
-  // 2) Short Blow-Off Exhaustion Gate: f[57] <= -3.2 (>= 3.2 ATR above EMA50) & f[44] <= 0.25 & f[58] <= 1.0 (fresh 24h peak)
-  // 3) Long Golden-Cross Pullback Gate: f[54] > 0.5*tfVolScale & f[27] > 1.0*tfVolScale & f[50] < 0 & f[58] <= 2.0 (uptrend pullback near 24h low)
-  const tfVolScale = getTimeframeVolatilityScale(options.timeframe, '5m');
-  const activeRangeGate = Number((5.0 * tfVolScale).toFixed(2));
-  const isActiveRange = (s: MlTrainingSample) => (s.features[41] ?? 0) > activeRangeGate;
-
-  let shortGateLevel: 1 | 2 | 0 = 1;
-  let shortEma50DistMax = -3.2;
-  let shortReboundMax = 0.25;
-  let shortExt24Max = 1.0;
-  const testShortGate = (s: MlTrainingSample, lvl: 1 | 2 | 0) => {
-    if (s.side !== -1 || !isActiveRange(s)) return false;
-    if (lvl === 0) return true;
-    const d50Max = lvl === 1 ? -3.2 : -2.5;
-    const rebMax = lvl === 1 ? 0.25 : 0.35;
-    const extMax = lvl === 1 ? 1.0 : 1.5;
-    return (
-      (s.features[57] ?? 0) <= d50Max &&
-      (s.features[44] ?? 9) <= rebMax &&
-      (s.features[58] ?? 9) <= extMax
-    );
-  };
-  let trainS = train.filter((s) => testShortGate(s, 1));
-  let valS = val.filter((s) => testShortGate(s, 1));
-  if (sideFilter === 'BOTH' && (trainS.length < 80 || valS.length < 25)) {
-    shortGateLevel = 2;
-    shortEma50DistMax = -2.5;
-    shortReboundMax = 0.35;
-    shortExt24Max = 1.5;
-    trainS = train.filter((s) => testShortGate(s, 2));
-    valS = val.filter((s) => testShortGate(s, 2));
-  }
-  if (sideFilter === 'BOTH' && (trainS.length < 80 || valS.length < 25)) {
-    shortGateLevel = 0;
-    trainS = train.filter((s) => testShortGate(s, 0));
-    valS = val.filter((s) => testShortGate(s, 0));
-  }
-
-  let longGateLevel: 1 | 2 | 0 = 1;
-  let longSlopeMin = Number((0.5 * tfVolScale).toFixed(3));
-  let longEma50ExtMin = Number((1.0 * tfVolScale).toFixed(3));
-  let longExt24Max = 2.0;
-  const testLongGate = (s: MlTrainingSample, lvl: 1 | 2 | 0) => {
-    if (s.side !== 1 || !isActiveRange(s)) return false;
-    if (lvl === 0) return true;
-    const slp = Number(((lvl === 1 ? 0.5 : 0.2) * tfVolScale).toFixed(3));
-    const extMin = Number(((lvl === 1 ? 1.0 : 0.5) * tfVolScale).toFixed(3));
-    const hasExt24 = lvl === 1 ? (s.features[58] ?? 9) <= 2.0 : true;
-    return (
-      (s.features[54] ?? 0) > slp &&
-      (s.features[27] ?? 0) > extMin &&
-      (s.features[50] ?? 9) < 0 &&
-      hasExt24
-    );
-  };
-  let trainL = train.filter((s) => testLongGate(s, 1));
-  let valL = val.filter((s) => testLongGate(s, 1));
-  if (sideFilter === 'BOTH' && (trainL.length < 25 || valL.length < 10)) {
-    longGateLevel = 2;
-    longSlopeMin = Number((0.2 * tfVolScale).toFixed(3));
-    longEma50ExtMin = Number((0.5 * tfVolScale).toFixed(3));
-    longExt24Max = 99;
-    trainL = train.filter((s) => testLongGate(s, 2));
-    valL = val.filter((s) => testLongGate(s, 2));
-  }
-  if (sideFilter === 'BOTH' && (trainL.length < 25 || valL.length < 10)) {
-    longGateLevel = 0;
-    trainL = train.filter((s) => testLongGate(s, 0));
-    valL = val.filter((s) => testLongGate(s, 0));
-  }
+  // v10 Bidirectional Zero-Overfit Monotonic Additive Quantile-Stump Architecture:
+  // - ZERO symbol filtering (trains and runs across ALL pure-crypto coins).
+  // - Dedicated Long and Short monotonic additive quantile-stump ensembles routed cleanly by f[34] (isLong).
+  // - Exact per-side Validation quantile alignment embedded into tree0 right-leaf offset (thS - thL),
+  //   so a single scoreThreshold selects the true elite topPercent of BOTH Long and Short setups
+  //   with ZERO scale distortion and ZERO OOS peeking.
+  const trainS = train.filter((s) => s.side === -1);
+  const valS = val.filter((s) => s.side === -1);
+  const trainL = train.filter((s) => s.side === 1);
+  const valL = val.filter((s) => s.side === 1);
 
   const useDualSide =
     sideFilter === 'BOTH' &&
     trainS.length >= 60 &&
     valS.length >= 20 &&
-    trainL.length >= 25 &&
-    valL.length >= 10;
+    trainL.length >= 60 &&
+    valL.length >= 20;
+
+  let scoreThreshold = 0.05;
 
   if (useDualSide) {
-    const shortTreesCount = Math.max(20, Math.min(80, numTrees));
-    const longTreesCount = Math.max(20, Math.min(60, Math.round(numTrees * 0.78)));
-    const shortMinLeaf = Math.min(40, Math.max(15, Math.floor(trainS.length * 0.08)));
-    const longMinLeaf = Math.min(20, Math.max(10, Math.floor(trainL.length * 0.12)));
+    const resS = trainSingleSideCore(trainS, valS, { lr, lambda, objective, targetRR, maxFeatures: 22 });
+    const resL = trainSingleSideCore(trainL, valL, { lr, lambda, objective, targetRR, maxFeatures: 22 });
 
-    const resS = trainSingleSideCore(trainS, valS, {
-      numTrees: shortTreesCount,
-      lr,
-      maxDepth: Math.max(1, Math.min(3, maxDepth)),
-      minLeaf: shortMinLeaf,
-      lambda: Math.max(lambda, 900),
-      topPercent,
-      objective,
-      targetRR,
-      colSample,
-      seed: 202,
-    });
-    const resL = trainSingleSideCore(trainL, valL, {
-      numTrees: longTreesCount,
-      lr,
-      maxDepth: 1,
-      minLeaf: longMinLeaf,
-      lambda: Math.max(400, Math.round(lambda * 0.5)),
-      topPercent,
-      objective,
-      targetRR,
-      colSample,
-      seed: 101,
-    });
-
-    const evalCoreZ = (core: SingleSideCoreResult, x: Float32Array) => {
-      let s = core.baseScore;
-      for (let i = 0; i < core.trees.length; i++) s += lr * predictTreeScore(core.trees[i], x);
+    const scoreSideRaw = (res: SingleSideCoreResult, x: Float32Array) => {
+      let s = res.baseScore;
+      for (let i = 0; i < res.trees.length; i++) s += lr * predictTreeScore(res.trees[i], x);
       return s;
     };
 
-    const valPairsS = valS.map((s) => ({ s, z: evalCoreZ(resS, s.features) })).sort((a, b) => b.z - a.z);
-    const valPairsL = valL.map((s) => ({ s, z: evalCoreZ(resL, s.features) })).sort((a, b) => b.z - a.z);
-
-    // Calibrate selection quantiles purely on Validation split (zero OOS peeking).
-    // With primary v7 structural gates (~1.3% of raw events), default topPercent=6 keeps top 60% Shorts & 75% Longs.
-    const gatedShortKeep = Math.max(0.25, Math.min(0.90, topPercent / 10));
-    const baseShortShare = shortGateLevel > 0 ? gatedShortKeep : Math.max(0.03, Math.min(0.20, topPercent / 100));
-    const effLongShare = longGateLevel > 0 ? Math.min(0.92, gatedShortKeep + 0.15) : Math.max(0.05, Math.min(0.35, (topPercent * 2) / 100));
-
-    const qS = valPairsS[Math.min(valPairsS.length - 1, Math.floor(valPairsS.length * baseShortShare))]?.z ?? 0;
-    const qL = valPairsL[Math.min(valPairsL.length - 1, Math.floor(valPairsL.length * effLongShare))]?.z ?? 0;
-    const shiftS = 0;
-    const shiftL = qS - qL;
-    dualSideValThreshold = isLogLoss ? 1 / (1 + Math.exp(-Math.max(-15, Math.min(15, qS)))) : qS;
-
-    const shortBaseLeaf: MlTreeNode = { isLeaf: true, v: Number(((resS.baseScore + shiftS) / lr).toFixed(5)) };
-    const longBaseLeaf: MlTreeNode = { isLeaf: true, v: Number(((resL.baseScore + shiftL) / lr).toFixed(5)) };
-    const rejectLeaf: MlTreeNode = { isLeaf: true, v: Number((-20 / lr).toFixed(5)) };
-
-    // Short gate: f[57] <= shortEma50DistMax AND f[44] <= shortReboundMax AND f[58] <= shortExt24Max
-    const shortBranch: MlTreeNode = shortGateLevel > 0
-      ? {
-          isLeaf: false,
-          v: 0,
-          f: 57,
-          th: shortEma50DistMax,
-          l: {
-            isLeaf: false,
-            v: 0,
-            f: 44,
-            th: shortReboundMax,
-            l: {
-              isLeaf: false,
-              v: 0,
-              f: 58,
-              th: shortExt24Max,
-              l: shortBaseLeaf,
-              r: rejectLeaf,
-            },
-            r: rejectLeaf,
-          },
-          r: rejectLeaf,
-        }
-      : shortBaseLeaf;
-
-    // Long gate: f[54] > longSlopeMin AND f[27] > longEma50ExtMin AND f[50] < -1e-6 AND (lvl===1 -> f[58] <= 2.0)
-    const longInnerExt24: MlTreeNode = longGateLevel === 1
-      ? {
-          isLeaf: false,
-          v: 0,
-          f: 58,
-          th: longExt24Max,
-          l: longBaseLeaf,
-          r: rejectLeaf,
-        }
-      : longBaseLeaf;
-
-    const longBranch: MlTreeNode = longGateLevel > 0
-      ? {
-          isLeaf: false,
-          v: 0,
-          f: 54,
-          th: longSlopeMin,
-          l: rejectLeaf,
-          r: {
-            isLeaf: false,
-            v: 0,
-            f: 27,
-            th: longEma50ExtMin,
-            l: rejectLeaf,
-            r: {
-              isLeaf: false,
-              v: 0,
-              f: 50,
-              th: -1e-6,
-              l: longInnerExt24,
-              r: rejectLeaf,
-            },
-          },
-        }
-      : longBaseLeaf;
+    const rawValS = valS.map((s) => scoreSideRaw(resS, s.features)).sort((a, b) => b - a);
+    const rawValL = valL.map((s) => scoreSideRaw(resL, s.features)).sort((a, b) => b - a);
+    const cutS = Math.max(0, Math.min(rawValS.length - 1, Math.floor((rawValS.length * topPercent) / 100)));
+    const cutL = Math.max(0, Math.min(rawValL.length - 1, Math.floor((rawValL.length * topPercent) / 100)));
+    const rawThS = rawValS[cutS] ?? 0.05;
+    const rawThL = rawValL[cutL] ?? 0.05;
+    const longAlignOffset = rawThS - rawThL;
 
     const tree0: MlTreeNode = {
       isLeaf: false,
       v: 0,
-      f: 41,
-      th: activeRangeGate,
-      l: rejectLeaf,
-      r: {
-        isLeaf: false,
-        v: 0,
-        f: 34,
-        th: 0.5,
-        l: shortBranch,
-        r: longBranch,
-      },
+      f: 34,
+      th: 0.5,
+      l: { isLeaf: true, v: Number(resS.baseScore.toFixed(5)) },
+      r: { isLeaf: true, v: Number((resL.baseScore + longAlignOffset).toFixed(5)) },
     };
 
     const merged: MlTreeNode[] = [tree0];
@@ -1562,25 +1290,26 @@ export function trainZigZagMlModel(
     for (let f = 0; f < ML_NUM_FEATURES; f++) {
       finalFeatGain[f] = resS.featGain[f] + resL.featGain[f];
     }
+
+    const calibratedRaw = isLogLoss
+      ? 1 / (1 + Math.exp(-Math.max(-15, Math.min(15, rawThS))))
+      : rawThS;
+    scoreThreshold = Math.floor(calibratedRaw * 1e5) / 1e5;
   } else {
-    const singleMinLeaf = options.minLeafSamples ?? Math.max(30, Math.min(80, Math.floor(train.length * 0.015)));
-    const singleRes = trainSingleSideCore(train, val, {
-      numTrees,
-      lr,
-      maxDepth,
-      minLeaf: singleMinLeaf,
-      lambda,
-      topPercent,
-      objective,
-      targetRR,
-      colSample,
-      seed: 202,
-    });
+    const singleRes = trainSingleSideCore(train, val, { lr, lambda, objective, targetRR, maxFeatures: 22 });
     finalBaseScore = singleRes.baseScore;
     finalTrees = singleRes.trees;
     for (let f = 0; f < ML_NUM_FEATURES; f++) {
       finalFeatGain[f] = singleRes.featGain[f];
     }
+    const predictSingle = (x: Float32Array) => {
+      let s = finalBaseScore;
+      for (let i = 0; i < finalTrees.length; i++) s += lr * predictTreeScore(finalTrees[i], x);
+      return isLogLoss ? 1 / (1 + Math.exp(-Math.max(-15, Math.min(15, s)))) : s;
+    };
+    const valScores = val.map((s) => predictSingle(s.features)).sort((a, b) => b - a);
+    const cutIdx = Math.max(0, Math.min(valScores.length - 1, Math.floor((valScores.length * topPercent) / 100)));
+    scoreThreshold = Math.floor((valScores[cutIdx] ?? 0.05) * 1e5) / 1e5;
   }
 
   const predictLocal = (x: Float32Array) => {
@@ -1592,17 +1321,7 @@ export function trainZigZagMlModel(
     return s;
   };
 
-  // Calibrate threshold STRICTLY on Validation set (never peeking at OOS!)
   const valScored = val.map((s) => ({ ...s, score: predictLocal(s.features) }));
-  let scoreThreshold: number;
-  if (useDualSide && dualSideValThreshold !== null && Number.isFinite(dualSideValThreshold)) {
-    scoreThreshold = Math.floor(dualSideValThreshold * 1e5) / 1e5;
-  } else {
-    const valScores = valScored.map((s) => s.score).sort((a, b) => b - a);
-    const cutIdx = Math.max(0, Math.min(valScores.length - 1, Math.floor((valScores.length * topPercent) / 100)));
-    scoreThreshold = Math.floor((valScores[cutIdx] ?? 0.05) * 1e5) / 1e5;
-  }
-
   const selTr = train.map((s) => ({ ...s, score: predictLocal(s.features) })).filter((s) => s.score >= scoreThreshold);
   const selVa = valScored.filter((s) => s.score >= scoreThreshold);
   const selOos = oos.map((s) => ({ ...s, score: predictLocal(s.features) })).filter((s) => s.score >= scoreThreshold);
@@ -1618,12 +1337,12 @@ export function trainZigZagMlModel(
   })).sort((a, b) => b.gain - a.gain);
 
   const patDefs: { name: string; rule: string; category: MlFeatureCategory; test: (f: Float32Array) => boolean }[] = [
-    { name: 'شورت اوج انفجاری روی سقف ۲۴h (بدون برگشت زودرس)', rule: 'EMA50 ≥ +3.2 ATR & Rebound ≤ 0.25 & Dist 24h High ≤ 1.0 ATR', category: 'structure', test: f => f[34] === 0 && (f[57] ?? 0) <= -3.2 && (f[44] ?? 9) <= 0.25 && (f[58] ?? 9) <= 1.0 },
-    { name: 'لانگ پولبک هم‌روند گلدن‌کراس (EMA50>EMA200)', rule: 'EMA200 Slope > 0.5% & EMA50 > EMA200 & Pullback ≥ 1% & Near 24h Low', category: 'structure', test: f => f[34] === 1 && (f[54] ?? 0) > 0.5 && f[27] > 1.0 && (f[50] ?? 9) < 0 },
+    { name: 'کشیدگی شدید از EMA200 و EMA600 (لانگ و شورت)', rule: 'EMA200 Ext ≥ 6% or EMA600 Ext ≥ 8%', category: 'structure', test: f => f[28] >= 6 || f[29] >= 8 },
+    { name: 'کلایمکس حجم در پیوت P1 و کندل تایید', rule: 'Confirm Vol ≥ 1.3x or P1 Climax ≥ 1.6x', category: 'volume', test: f => (f[39] ?? 0) >= 1.3 || f[21] >= 1.6 },
+    { name: 'ورود دقیق نزدیک پیوت (عدم تعقیب قیمت)', rule: 'Confirm Dist ≤ 2.5 ATR & Range 24h ≥ 12%', category: 'structure', test: f => f[1] <= 2.5 && (f[41] ?? 0) >= 12 },
     { name: 'ساختار هارمونیک و تخلیه موج (L1/L2 و L1/L3)', rule: 'r12 < 1.0 or r13 < 1.0 & Harmonic Error < 0.45', category: 'harmonic', test: f => f[11] < 1.0 || f[12] < 1.0 || f[16] < 0.45 },
-    { name: 'بازگشت لگ غول‌پیکر (سبز/قرمز) با فیلتر رژیم', rule: 'L1 = Giant (Green/Red) & ML Score ≥ Threshold', category: 'legs', test: f => f[3] === 1 },
-    { name: 'بازگشت لگ آبی استراتژی ۲ (CD/EF) با استاپ ضداسویپ', rule: 'L1 = Blue/Dark-Blue (CD/EF) & Anti-Sweep SL', category: 'legs', test: f => f[3] === 2 || f[3] === 3 },
-    { name: 'کلایمکس یا تخلیه حجم + شکست پیوت P3', rule: 'Vol(L1)/Vol(L3) < 0.85 or Climax > 1.8 & Sweep P3', category: 'volume', test: f => (f[18] < 0.85 || f[21] > 1.8) && f[22] === 1 },
+    { name: 'بازگشت لگ غول‌پیکر (سبز/قرمز) با استاپ ضداسویپ', rule: 'L1 = Giant (Green/Red) & ML Score ≥ Threshold', category: 'legs', test: f => f[3] === 1 },
+    { name: 'بازگشت لگ آبی استراتژی ۲ (CD/EF) با محافظ سر‌به‌سر', rule: 'L1 = Blue/Dark-Blue (CD/EF) & Anti-Sweep SL', category: 'legs', test: f => f[3] === 2 || f[3] === 3 },
   ];
 
   const discoveredPatterns: MlDiscoveredPattern[] = patDefs.map(pd => {
@@ -1649,21 +1368,21 @@ export function trainZigZagMlModel(
   return {
     id: `ml_zz_${Date.now()}`,
     name: options.modelName,
-    version: 7,
+    version: 10,
     exchange: options.exchange,
     timeframe: options.timeframe,
     datasetId: options.datasetId,
     createdAt: new Date().toISOString(),
     zigzagParams: options.zigzagParams,
     slAtrMult: options.slAtrMult,
-    minSlPct: options.minSlPct ?? 3.5,
+    minSlPct: options.minSlPct ?? 4.5,
     tpAtrMult: options.tpAtrMult,
     targetRR: Number(targetRR.toFixed(2)),
     beTriggerR: Number(beTriggerR.toFixed(2)),
     beLockR: Number(beLockR.toFixed(2)),
     timeStopCandles: options.timeStopCandles,
     minAtrPct: options.minAtrPct,
-    minStretchPct: options.minStretchPct ?? 0,
+    minStretchPct: options.minStretchPct ?? 4.75,
     baseScore: Number(finalBaseScore.toFixed(5)),
     learningRate: lr,
     maxDepth,

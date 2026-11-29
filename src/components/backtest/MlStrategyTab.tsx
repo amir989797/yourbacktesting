@@ -237,23 +237,24 @@ export const MlStrategyTab: React.FC<MlStrategyTabProps> = ({
   const [actionBusy, setActionBusy] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
-  // Training Studio form state (simplified high-impact controls; always BOTH directions)
+  // Training Studio form state (v10 zero-overfit bidirectional defaults)
   const [datasetId, setDatasetId] = useState('');
-  const [modelName, setModelName] = useState('مدل XT 5m ZigZag v7 دوجهته');
+  const [modelName, setModelName] = useState('مدل XT 5m ZigZag ML v10 دوجهته');
   const [minCandles, setMinCandles] = useState(4);
   const [atrMultiplier, setAtrMultiplier] = useState(3.5);
   const [slAtrMult, setSlAtrMult] = useState(5.5);
-  const [minSlPct, setMinSlPct] = useState(3.5);
-  const [targetRR, setTargetRR] = useState(1.45);
-  const [tpAtrMult, setTpAtrMult] = useState(7.98);
-  const [beTriggerR, setBeTriggerR] = useState(0.75);
-  const [beLockR, setBeLockR] = useState(0.20);
-  const [timeStopCandles, setTimeStopCandles] = useState(150);
-  const [numTrees, setNumTrees] = useState(45);
-  const [maxDepth, setMaxDepth] = useState(2);
-  const [l2Lambda, setL2Lambda] = useState(1000);
-  const [topPercent, setTopPercent] = useState(6);
-  const [objective, setObjective] = useState<'blended' | 'expected_r' | 'win_prob'>('blended');
+  const [minSlPct, setMinSlPct] = useState(4.5);
+  const [targetRR, setTargetRR] = useState(1.60);
+  const [tpAtrMult, setTpAtrMult] = useState(8.8);
+  const [beTriggerR, setBeTriggerR] = useState(0.45);
+  const [beLockR, setBeLockR] = useState(0.15);
+  const [timeStopCandles, setTimeStopCandles] = useState(168);
+  const [minStretchPct, setMinStretchPct] = useState(4.75);
+  const [numTrees, setNumTrees] = useState(120);
+  const [maxDepth, setMaxDepth] = useState(1);
+  const [l2Lambda, setL2Lambda] = useState(220);
+  const [topPercent, setTopPercent] = useState(4.0);
+  const [objective, setObjective] = useState<'blended' | 'expected_r' | 'win_prob'>('expected_r');
   const [activateAfterTrain, setActivateAfterTrain] = useState(true);
 
   const [jobStatus, setJobStatus] = useState<TrainingJobStatus>({
@@ -274,6 +275,7 @@ export const MlStrategyTab: React.FC<MlStrategyTabProps> = ({
   const pollTimerRef = useRef<number | null>(null);
   const lastSyncedModelIdRef = useRef<string | null>(null);
   const datasetsRef = useRef<DatasetOption[]>([]);
+  const wasTrainingRef = useRef(false);
 
   const syncStudioFromModel = useCallback((model: ZigZagMlModel, availableDatasets?: DatasetOption[], preferredDsId?: string | null) => {
     const zp = model.zigzagParams;
@@ -292,17 +294,18 @@ export const MlStrategyTab: React.FC<MlStrategyTabProps> = ({
         : Number((nextSl * nextRR).toFixed(2));
 
     setSlAtrMult(nextSl);
-    setMinSlPct(model.minSlPct ?? 3.5);
+    setMinSlPct(model.minSlPct ?? 4.5);
     setTargetRR(nextRR);
     setTpAtrMult(nextTp);
-    setBeTriggerR(model.beTriggerR ?? 0);
-    setBeLockR(model.beLockR ?? 0);
-    setTimeStopCandles(model.timeStopCandles ?? 150);
-    setNumTrees(Array.isArray(model.trees) && model.trees.length > 0 ? Math.min(80, model.trees.length) : 45);
+    setBeTriggerR(model.beTriggerR ?? 0.45);
+    setBeLockR(model.beLockR ?? 0.15);
+    setTimeStopCandles(model.timeStopCandles ?? 168);
+    setMinStretchPct(model.minStretchPct ?? 4.75);
+    setNumTrees(Array.isArray(model.trees) && model.trees.length > 0 ? Math.max(20, Math.min(200, model.trees.length)) : 120);
     setMaxDepth(inferModelMaxDepth(model));
-    setL2Lambda(model.l2Lambda ?? 1000);
-    setTopPercent(model.topPercent ?? 6);
-    setObjective(model.objective ?? 'blended');
+    setL2Lambda(model.l2Lambda ?? 220);
+    setTopPercent(model.topPercent ?? 4.0);
+    setObjective(model.objective ?? 'expected_r');
 
     const dsList = availableDatasets && availableDatasets.length > 0 ? availableDatasets : datasetsRef.current;
     if (preferredDsId && dsList.some((d) => d.id === preferredDsId)) {
@@ -384,6 +387,7 @@ export const MlStrategyTab: React.FC<MlStrategyTabProps> = ({
       return;
     }
 
+    wasTrainingRef.current = true;
     pollTimerRef.current = window.setInterval(async () => {
       try {
         const resp = await fetch('/api/ml/train-status');
@@ -392,6 +396,19 @@ export const MlStrategyTab: React.FC<MlStrategyTabProps> = ({
         if (data.success && data.status) {
           setJobStatus(data.status);
           if (!data.status.isRunning) {
+            if (wasTrainingRef.current) {
+              wasTrainingRef.current = false;
+              if (data.status.error) {
+                setFeedback({ type: 'error', text: `خطا در آموزش مدل: ${data.status.error}` });
+              } else if (data.status.stage === 'idle' && Number(data.status.progress || 0) === 0) {
+                setFeedback({
+                  type: 'error',
+                  text: 'فرآیند آموزش به دلیل ریستارت یا محدودیت حافظه سرور متوقف شد. لطفاً مجدداً امتحان کنید.',
+                });
+              } else if (data.status.lastTrainedModelId) {
+                setFeedback({ type: 'success', text: 'آموزش مدل با موفقیت تکمیل شد.' });
+              }
+            }
             await fetchMlState();
           }
         }
@@ -421,7 +438,7 @@ export const MlStrategyTab: React.FC<MlStrategyTabProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           datasetId,
-          modelName: modelName.trim() || 'مدل XT 5m ZigZag GBDT دوجهته',
+          modelName: modelName.trim() || 'مدل XT 5m ZigZag ML v10 دوجهته',
           atrPeriod: 17,
           minCandles,
           atrMultiplier,
@@ -439,14 +456,13 @@ export const MlStrategyTab: React.FC<MlStrategyTabProps> = ({
           beLockR,
           timeStopCandles,
           minAtrPct: 0.30,
-          minStretchPct: 0,
+          minStretchPct,
           numTrees,
-          learningRate: 0.025,
+          learningRate: 1.0,
           maxDepth,
           l2Lambda,
           topPercent,
           objective,
-          sideFilter: 'BOTH',
           maxChunks: 1000,
           activateAfterTrain,
         }),
@@ -887,7 +903,7 @@ export const MlStrategyTab: React.FC<MlStrategyTabProps> = ({
           </div>
           {datasets.length === 0 && (
             <div className="rounded-lg bg-amber-950/25 border border-amber-500/35 px-3 py-2 text-[11px] text-amber-200 leading-relaxed">
-              برای آموزش مدل جدید، ابتدا از تب <strong>اسکن دستی</strong> یک بازه کندل (مثلاً ۱ ماه اخیر) را اسکن کنید تا دیتاست به‌صورت خودکار در PostgreSQL یا کش سرور ذخیره شود. مدل آماده فعلی (<span className="font-mono">v{activeModel.version || 4}</span>) بدون نیاز به دیتاست کندل در ترید زنده و بکتست کار می‌کند.
+              برای آموزش مدل جدید، ابتدا از تب <strong>اسکن دستی</strong> یک بازه کندل (مثلاً ۱ ماه اخیر) را اسکن کنید تا دیتاست به‌صورت خودکار در PostgreSQL یا کش سرور ذخیره شود. مدل آماده فعلی (<span className="font-mono">v{activeModel.version || 10}</span>) بدون نیاز به دیتاست کندل در ترید زنده و بکتست کار می‌کند.
             </div>
           )}
 
@@ -1003,7 +1019,7 @@ export const MlStrategyTab: React.FC<MlStrategyTabProps> = ({
               <input
                 type="number"
                 step="0.5"
-                min={1}
+                min={0.5}
                 max={25}
                 value={topPercent}
                 onChange={(e) => setTopPercent(Number(e.target.value))}
@@ -1055,9 +1071,9 @@ export const MlStrategyTab: React.FC<MlStrategyTabProps> = ({
                 disabled={jobStatus.isRunning}
                 className="w-full rounded-lg bg-[#0b0e14] border border-slate-700/80 px-2 py-1.5 text-xs text-slate-100"
               >
+                <option value="expected_r">میانگین سود (Expected R — پیشنهادی)</option>
                 <option value="blended">ترکیبی (WR + Expected R)</option>
                 <option value="win_prob">احتمال برد (Win Prob)</option>
-                <option value="expected_r">میانگین سود (Expected R)</option>
               </select>
             </label>
           </div>
@@ -1099,7 +1115,7 @@ export const MlStrategyTab: React.FC<MlStrategyTabProps> = ({
           </div>
 
           {/* Live Training Progress */}
-          {(jobStatus.isRunning || jobStatus.logs.length > 0) && (
+          {(jobStatus.isRunning || jobStatus.logs.length > 0 || Boolean(jobStatus.error)) && (
             <div className="rounded-lg bg-[#0b0e14] border border-slate-800 p-3 space-y-2">
               <div className="flex items-center justify-between text-xs">
                 <span className="text-slate-300 font-medium">{jobStatus.stage}</span>
@@ -1119,6 +1135,11 @@ export const MlStrategyTab: React.FC<MlStrategyTabProps> = ({
                 <span>نمادهای پردازش‌شده: {jobStatus.symbolsProcessed}</span>
                 <span>رویدادهای علّی: {jobStatus.eventsExtracted.toLocaleString('en-US')}</span>
               </div>
+              {jobStatus.error && (
+                <div className="rounded-md bg-rose-950/50 border border-rose-500/40 px-2.5 py-1.5 text-[11px] text-rose-200">
+                  {jobStatus.error}
+                </div>
+              )}
               {jobStatus.logs.length > 0 && (
                 <div className="max-h-28 overflow-y-auto space-y-1 border-t border-slate-800/80 pt-2 text-[11px] text-slate-400">
                   {jobStatus.logs.slice(0, 8).map((line, i) => (
