@@ -1309,12 +1309,37 @@ async function resolveXtPositionsWithTimeStop(options: {
 
     const slDistVal = entryPrice > 0 && triggerStopPrice ? Math.abs(triggerStopPrice - entryPrice) : 0;
     const tpDistVal = entryPrice > 0 && triggerProfitPrice ? Math.abs(triggerProfitPrice - entryPrice) : 0;
-    const posRR = slDistVal > 0 && tpDistVal > 0 ? tpDistVal / slDistVal : 0;
-    const posSlPct = entryPrice > 0 && slDistVal > 0 ? (slDistVal / entryPrice) * 100 : 0;
-    const looksLikeStrategy4 =
-      posRR > 0 &&
-      Math.abs(posRR - posMlTargetRR) <= 0.12 &&
-      posSlPct >= Math.max(2.0, posMlMinSlPct - 0.6);
+    const isStopInProfit =
+      entryPrice > 0 &&
+      triggerStopPrice !== undefined &&
+      triggerStopPrice > 0 &&
+      (posSide === 'LONG' ? triggerStopPrice >= entryPrice : triggerStopPrice <= entryPrice);
+
+    const rawPosRR = !isStopInProfit && slDistVal > 0 && tpDistVal > 0 ? tpDistVal / slDistVal : 0;
+    const rawPosSlPct = !isStopInProfit && entryPrice > 0 && slDistVal > 0 ? (slDistVal / entryPrice) * 100 : 0;
+
+    // Reconstruct original SL distance when Breakeven Guardian has moved SL into profit (+beLockR)
+    const inferredOrigSlDist =
+      isStopInProfit && tpDistVal > 0 && posMlTargetRR > 0 ? tpDistVal / posMlTargetRR : 0;
+    const inferredOrigSlPct =
+      inferredOrigSlDist > 0 && entryPrice > 0 ? (inferredOrigSlDist / entryPrice) * 100 : 0;
+    const inferredBeLockR =
+      isStopInProfit && inferredOrigSlDist > 0 ? slDistVal / inferredOrigSlDist : 0;
+
+    const looksLikeStrategy4Normal =
+      !isStopInProfit &&
+      rawPosRR > 0 &&
+      Math.abs(rawPosRR - posMlTargetRR) <= 0.12 &&
+      rawPosSlPct >= Math.max(2.0, posMlMinSlPct - 0.6);
+
+    const looksLikeStrategy4Breakeven =
+      isStopInProfit &&
+      inferredOrigSlDist > 0 &&
+      inferredOrigSlPct >= Math.max(2.0, posMlMinSlPct - 0.6) &&
+      posMlBeLockR >= 0 &&
+      Math.abs(inferredBeLockR - posMlBeLockR) <= 0.08;
+
+    const looksLikeStrategy4 = looksLikeStrategy4Normal || looksLikeStrategy4Breakeven;
 
     const resolvedStrategyName =
       matchDbTrade?.strategy_name ||
@@ -1324,6 +1349,39 @@ async function resolveXtPositionsWithTimeStop(options: {
         : (scannerCfg?.strategyId || 'strategy_2_next_pivot'));
 
     const isPosMlStrategy = resolvedStrategyName === 'strategy_4_ml_zigzag';
+
+    // Keep original stop loss (on loss side of entry) so R:R stays accurate after Breakeven moves SL into profit
+    const savedOrigSlRaw = Number(matchDbTrade?.stop_loss || matchExec?.stopLoss || 0);
+    const savedOrigSlOnLossSide =
+      savedOrigSlRaw > 0 &&
+      entryPrice > 0 &&
+      (posSide === 'LONG' ? savedOrigSlRaw < entryPrice : savedOrigSlRaw > entryPrice);
+
+    let initialStopLossPrice: number | undefined;
+    let initialSlDist = 0;
+    if (!isStopInProfit && triggerStopPrice && slDistVal > 0) {
+      initialStopLossPrice = triggerStopPrice;
+      initialSlDist = slDistVal;
+    } else if (savedOrigSlOnLossSide) {
+      initialStopLossPrice = savedOrigSlRaw;
+      initialSlDist = Math.abs(entryPrice - savedOrigSlRaw);
+    } else if (isStopInProfit && isPosMlStrategy && tpDistVal > 0 && posMlTargetRR > 0) {
+      initialSlDist = tpDistVal / posMlTargetRR;
+      initialStopLossPrice = posSide === 'LONG' ? entryPrice - initialSlDist : entryPrice + initialSlDist;
+    }
+
+    const effectiveRR =
+      initialSlDist > 0 && tpDistVal > 0
+        ? parseFloat((tpDistVal / initialSlDist).toFixed(2))
+        : (Number(matchDbTrade?.risk_reward) > 0
+            ? parseFloat(Number(matchDbTrade.risk_reward).toFixed(2))
+            : (isPosMlStrategy ? parseFloat(posMlTargetRR.toFixed(2)) : 0));
+
+    const breakevenLockR =
+      isStopInProfit && initialSlDist > 0
+        ? parseFloat((slDistVal / initialSlDist).toFixed(2))
+        : 0;
+
     const tfMs = getTimeframeMs(posTimeframe);
     const candlesElapsed = hasReliableOpenTime ? Math.max(0, Math.floor((Date.now() - openTimeMs) / tfMs)) : 0;
     const maxTimeStopCandles = isPosMlStrategy
@@ -1356,6 +1414,10 @@ async function resolveXtPositionsWithTimeStop(options: {
       roi: parseFloat(roiPercent.toFixed(2)),
       triggerProfitPrice,
       triggerStopPrice,
+      initialStopLossPrice,
+      effectiveRR,
+      isBreakevenLocked: isStopInProfit,
+      breakevenLockR,
       profitId,
       openTimeMs,
       hasReliableOpenTime,
@@ -1371,7 +1433,7 @@ async function resolveXtPositionsWithTimeStop(options: {
       mlBeLockR: posMlBeLockR,
       _dbTradeId: matchDbTrade?.id || null,
       _entryOrderId: matchEntryOrder?.orderId ? String(matchEntryOrder.orderId) : null,
-      _posRR: posRR,
+      _posRR: effectiveRR,
     };
   });
 }
@@ -1961,24 +2023,62 @@ async function getEnrichedXtPositionHistory(
 
     const slDist = (entryPrice > 0 && stopLossPrice) ? Math.abs(entryPrice - stopLossPrice) : 0;
     const tpDist = (entryPrice > 0 && takeProfitPrice) ? Math.abs(takeProfitPrice - entryPrice) : 0;
-    const riskReward = slDist > 0 && tpDist > 0
-      ? parseFloat((tpDist / slDist).toFixed(2))
-      : (matchExec?.riskReward || (matchDb?.risk_reward ? Number(matchDb.risk_reward) : undefined));
-    const realizedR = slDist > 0 && exitPrice > 0
-      ? parseFloat(((exitPrice - entryPrice) * (posSide === 'LONG' ? 1 : -1) / slDist).toFixed(2))
-      : undefined;
+    const isHistStopInProfit =
+      entryPrice > 0 &&
+      stopLossPrice !== undefined &&
+      stopLossPrice > 0 &&
+      (posSide === 'LONG' ? stopLossPrice >= entryPrice : stopLossPrice <= entryPrice);
 
-    const slPctHistory = entryPrice > 0 && slDist > 0 ? (slDist / entryPrice) * 100 : 0;
     const activeMlForHist = getActiveMlModel();
     const mlHistTargetRR = activeMlForHist.targetRR && activeMlForHist.targetRR > 0
       ? activeMlForHist.targetRR
       : (activeMlForHist.slAtrMult > 0 && activeMlForHist.tpAtrMult > 0 ? activeMlForHist.tpAtrMult / activeMlForHist.slAtrMult : 1.5);
+    const mlHistMinSlPct = activeMlForHist.minSlPct ?? 3.0;
+    const mlHistBeLockR = activeMlForHist.beLockR ?? 0;
+
+    const savedHistOrigSl = Number(matchDb?.stop_loss || matchExec?.stopLoss || 0);
+    const savedHistOrigSlOnLossSide =
+      savedHistOrigSl > 0 &&
+      entryPrice > 0 &&
+      (posSide === 'LONG' ? savedHistOrigSl < entryPrice : savedHistOrigSl > entryPrice);
+
+    const inferredHistOrigSlDist =
+      isHistStopInProfit && tpDist > 0 && mlHistTargetRR > 0 ? tpDist / mlHistTargetRR : 0;
+    const inferredHistOrigSlPct =
+      inferredHistOrigSlDist > 0 && entryPrice > 0 ? (inferredHistOrigSlDist / entryPrice) * 100 : 0;
+    const inferredHistBeLockR =
+      isHistStopInProfit && inferredHistOrigSlDist > 0 ? slDist / inferredHistOrigSlDist : 0;
+
+    const looksLikeMlHistBe =
+      isHistStopInProfit &&
+      inferredHistOrigSlDist > 0 &&
+      inferredHistOrigSlPct >= Math.max(2.0, mlHistMinSlPct - 0.6) &&
+      mlHistBeLockR >= 0 &&
+      Math.abs(inferredHistBeLockR - mlHistBeLockR) <= 0.08;
+
+    const effectiveHistSlDist = !isHistStopInProfit
+      ? slDist
+      : (savedHistOrigSlOnLossSide
+          ? Math.abs(entryPrice - savedHistOrigSl)
+          : (looksLikeMlHistBe || matchExec?.strategyName === 'strategy_4_ml_zigzag' || matchDb?.strategy_name === 'strategy_4_ml_zigzag'
+              ? inferredHistOrigSlDist
+              : 0));
+
+    const riskReward = effectiveHistSlDist > 0 && tpDist > 0
+      ? parseFloat((tpDist / effectiveHistSlDist).toFixed(2))
+      : (matchExec?.riskReward || (matchDb?.risk_reward ? Number(matchDb.risk_reward) : undefined));
+    const realizedR = effectiveHistSlDist > 0 && exitPrice > 0
+      ? parseFloat(((exitPrice - entryPrice) * (posSide === 'LONG' ? 1 : -1) / effectiveHistSlDist).toFixed(2))
+      : undefined;
+
+    const slPctHistory = entryPrice > 0 && effectiveHistSlDist > 0 ? (effectiveHistSlDist / entryPrice) * 100 : 0;
     const inferredStrategyName =
       matchExec?.strategyName ||
       matchDb?.strategy_name ||
+      (looksLikeMlHistBe ||
       (riskReward !== undefined &&
       Math.abs(riskReward - mlHistTargetRR) <= 0.12 &&
-      slPctHistory >= Math.max(2.0, (activeMlForHist.minSlPct ?? 3.0) - 0.6)
+      slPctHistory >= Math.max(2.0, mlHistMinSlPct - 0.6))
         ? 'strategy_4_ml_zigzag'
         : (serverScannerState.config?.strategyId || 'strategy_2_next_pivot'));
 
@@ -1998,6 +2098,7 @@ async function getEnrichedXtPositionHistory(
       strategyName: inferredStrategyName,
       takeProfitPrice,
       stopLossPrice,
+      isBreakevenLocked: isHistStopInProfit,
       riskReward,
       realizedR,
       realizedPnl: netProfit,

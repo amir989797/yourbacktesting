@@ -2449,32 +2449,68 @@ export const TradingChart: React.FC<TradingChartProps> = ({
                   </button>
                 </div>
 
-                <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 mt-2 text-[11px]">
-                  <div>
-                    <span className="text-gray-400 block text-[10px]">قیمت ورود:</span>
-                    <strong className="text-amber-400 font-bold">${formatPrice(visibleLiveOrder.price)}</strong>
-                  </div>
-                  <div>
-                    <span className="text-gray-400 block text-[10px]">نسبت R:R:</span>
-                    <strong className="text-cyan-300 font-bold">
-                      {visibleLiveOrder.takeProfitPrice && visibleLiveOrder.stopLossPrice
-                        ? `1 : ${(Math.abs(visibleLiveOrder.takeProfitPrice - visibleLiveOrder.price) / Math.max(0.0001, Math.abs(visibleLiveOrder.price - visibleLiveOrder.stopLossPrice))).toFixed(2)}`
-                        : '1 : 3.0'}
-                    </strong>
-                  </div>
-                  <div>
-                    <span className="text-gray-400 block text-[10px]">حد سود (TP):</span>
-                    <strong className="text-emerald-400 font-bold">
-                      {visibleLiveOrder.takeProfitPrice ? `$${formatPrice(visibleLiveOrder.takeProfitPrice)}` : '---'}
-                    </strong>
-                  </div>
-                  <div>
-                    <span className="text-gray-400 block text-[10px]">حد ضرر (SL):</span>
-                    <strong className="text-rose-400 font-bold">
-                      {visibleLiveOrder.stopLossPrice ? `$${formatPrice(visibleLiveOrder.stopLossPrice)}` : '---'}
-                    </strong>
-                  </div>
-                </div>
+                {(() => {
+                  const isLongOrder = visibleLiveOrder.positionSide
+                    ? String(visibleLiveOrder.positionSide).toUpperCase() === 'LONG'
+                    : String(visibleLiveOrder.side || '').toUpperCase() === 'BUY';
+                  const isSlInProfit =
+                    Boolean(visibleLiveOrder.isBreakevenLocked) ||
+                    (visibleLiveOrder.price > 0 &&
+                      Boolean(visibleLiveOrder.stopLossPrice) &&
+                      (isLongOrder
+                        ? (visibleLiveOrder.stopLossPrice as number) >= visibleLiveOrder.price
+                        : (visibleLiveOrder.stopLossPrice as number) <= visibleLiveOrder.price));
+                  const slDist =
+                    !isSlInProfit && visibleLiveOrder.price > 0 && visibleLiveOrder.stopLossPrice
+                      ? Math.abs(visibleLiveOrder.price - visibleLiveOrder.stopLossPrice)
+                      : 0;
+                  const tpDist =
+                    visibleLiveOrder.price > 0 && visibleLiveOrder.takeProfitPrice
+                      ? Math.abs(visibleLiveOrder.takeProfitPrice - visibleLiveOrder.price)
+                      : 0;
+                  const chartRR =
+                    visibleLiveOrder.effectiveRR && visibleLiveOrder.effectiveRR > 0
+                      ? visibleLiveOrder.effectiveRR
+                      : visibleLiveOrder.riskReward && visibleLiveOrder.riskReward > 0
+                        ? visibleLiveOrder.riskReward
+                        : slDist > 0 && tpDist > 0
+                          ? tpDist / slDist
+                          : visibleLiveOrder.mlTargetRR && visibleLiveOrder.mlTargetRR > 0
+                            ? visibleLiveOrder.mlTargetRR
+                            : null;
+
+                  return (
+                    <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 mt-2 text-[11px]">
+                      <div>
+                        <span className="text-gray-400 block text-[10px]">قیمت ورود:</span>
+                        <strong className="text-amber-400 font-bold">${formatPrice(visibleLiveOrder.price)}</strong>
+                      </div>
+                      <div>
+                        <span className="text-gray-400 block text-[10px]">نسبت R:R:</span>
+                        <strong className="text-cyan-300 font-bold">
+                          {chartRR && chartRR > 0 ? `1 : ${chartRR.toFixed(2)}` : '---'}
+                        </strong>
+                      </div>
+                      <div>
+                        <span className="text-gray-400 block text-[10px]">حد سود (TP):</span>
+                        <strong className="text-emerald-400 font-bold">
+                          {visibleLiveOrder.takeProfitPrice ? `$${formatPrice(visibleLiveOrder.takeProfitPrice)}` : '---'}
+                        </strong>
+                      </div>
+                      <div>
+                        <span className="text-gray-400 block text-[10px]">
+                          {isSlInProfit ? 'حد ضرر (سر‌به‌سر):' : 'حد ضرر (SL):'}
+                        </span>
+                        <strong className={`font-bold ${isSlInProfit ? 'text-emerald-400' : 'text-rose-400'}`}>
+                          {visibleLiveOrder.stopLossPrice ? `$${formatPrice(visibleLiveOrder.stopLossPrice)}` : '---'}
+                          {isSlInProfit && visibleLiveOrder.breakevenLockR && visibleLiveOrder.breakevenLockR > 0
+                            ? ` (+${visibleLiveOrder.breakevenLockR}R)`
+                            : ''}
+                        </strong>
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 {/* وضعیت و سود و زیان زنده */}
                 {(() => {

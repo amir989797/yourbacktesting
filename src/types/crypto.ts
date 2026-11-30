@@ -163,6 +163,13 @@ export interface LivePosition {
   liquidationPrice?: number;
   takeProfitPrice?: number;
   stopLossPrice?: number;
+  initialStopLossPrice?: number;
+  effectiveRR?: number;
+  isBreakevenLocked?: boolean;
+  breakevenLockR?: number;
+  strategyName?: string;
+  isMlStrategy?: boolean;
+  mlTargetRR?: number;
   profitId?: string;
   openTimeMs?: number;
   candlesElapsed?: number;
@@ -188,6 +195,7 @@ export interface LiveTradeOrder {
   strategyName: string;
   takeProfitPrice?: number;
   stopLossPrice?: number;
+  isBreakevenLocked?: boolean;
   riskReward?: number;
   realizedR?: number;
   realizedPnl?: number;
@@ -232,6 +240,14 @@ export interface ActiveChartOrder {
   entryPrice?: number;
   stopLossPrice?: number;
   takeProfitPrice?: number;
+  initialStopLossPrice?: number;
+  effectiveRR?: number;
+  riskReward?: number;
+  isBreakevenLocked?: boolean;
+  breakevenLockR?: number;
+  strategyName?: string;
+  isMlStrategy?: boolean;
+  mlTargetRR?: number;
   amount?: number;
   contractQty?: number;
   nominalUsdt?: number;

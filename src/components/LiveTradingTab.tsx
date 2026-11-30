@@ -3511,31 +3511,89 @@ export const LiveTradingTab: React.FC<LiveTradingTabProps> = ({
                         <td className="py-2.5 px-3 text-white font-bold">${formatPrice(pos.entryPrice)}</td>
                         <td className="py-2.5 px-3 text-cyan-300 font-bold">${formatPrice(pos.markPrice)}</td>
                         <td className="py-2.5 px-3 font-mono">
-                          {pos.takeProfitPrice ? (
-                            <div className="flex flex-col">
-                              <div className="flex items-center gap-1 text-emerald-400 font-bold">
-                                <Target className="w-3 h-3 text-emerald-400 shrink-0" />
-                                <span>${formatPrice(pos.takeProfitPrice)}</span>
+                          {(() => {
+                            const isStopInProfit =
+                              Boolean(pos.isBreakevenLocked) ||
+                              (pos.entryPrice > 0 &&
+                                Boolean(pos.stopLossPrice) &&
+                                (isLong
+                                  ? (pos.stopLossPrice as number) >= pos.entryPrice
+                                  : (pos.stopLossPrice as number) <= pos.entryPrice));
+                            const rawSlDist =
+                              !isStopInProfit && pos.entryPrice > 0 && pos.stopLossPrice
+                                ? Math.abs(pos.entryPrice - pos.stopLossPrice)
+                                : 0;
+                            const tpDist =
+                              pos.entryPrice > 0 && pos.takeProfitPrice
+                                ? Math.abs(pos.takeProfitPrice - pos.entryPrice)
+                                : 0;
+                            const displayRR =
+                              pos.effectiveRR && pos.effectiveRR > 0
+                                ? pos.effectiveRR
+                                : rawSlDist > 0 && tpDist > 0
+                                  ? tpDist / rawSlDist
+                                  : matchedTrade?.risk_reward && Number(matchedTrade.risk_reward) > 0
+                                    ? Number(matchedTrade.risk_reward)
+                                    : isPosStrategy4
+                                      ? (pos.mlTargetRR || activeMlModelSummary?.targetRR || 1.6)
+                                      : null;
+                            return pos.takeProfitPrice ? (
+                              <div className="flex flex-col">
+                                <div className="flex items-center gap-1 text-emerald-400 font-bold">
+                                  <Target className="w-3 h-3 text-emerald-400 shrink-0" />
+                                  <span>${formatPrice(pos.takeProfitPrice)}</span>
+                                </div>
+                                {displayRR && displayRR > 0 && (
+                                  <span
+                                    className="text-[10px] text-amber-300 font-mono font-bold mt-0.5"
+                                    title={
+                                      isStopInProfit && pos.initialStopLossPrice
+                                        ? `ریسک به ریوارد اولیه معامله (استاپ اولیه: $${formatPrice(pos.initialStopLossPrice)})`
+                                        : 'ریسک به ریوارد تارگت'
+                                    }
+                                  >
+                                    R:R 1:{displayRR.toFixed(2)}
+                                  </span>
+                                )}
                               </div>
-                              {pos.entryPrice && pos.stopLossPrice && Math.abs(pos.entryPrice - pos.stopLossPrice) > 0 && (
-                                <span className="text-[10px] text-amber-300 font-mono font-bold mt-0.5" title="ریسک به ریوارد تارگت">
-                                  R:R 1:{(Math.abs(pos.takeProfitPrice - pos.entryPrice) / Math.abs(pos.entryPrice - pos.stopLossPrice)).toFixed(2)}
-                                </span>
-                              )}
-                            </div>
-                          ) : (
-                            <span className="text-gray-500 text-[11px]">---</span>
-                          )}
+                            ) : (
+                              <span className="text-gray-500 text-[11px]">---</span>
+                            );
+                          })()}
                         </td>
                         <td className="py-2.5 px-3 font-mono">
-                          {pos.stopLossPrice ? (
-                            <div className="flex items-center gap-1 text-rose-400 font-bold">
-                              <ShieldAlert className="w-3 h-3 text-rose-400 shrink-0" />
-                              <span>${formatPrice(pos.stopLossPrice)}</span>
-                            </div>
-                          ) : (
-                            <span className="text-gray-500 text-[11px]">---</span>
-                          )}
+                          {(() => {
+                            const isStopInProfit =
+                              Boolean(pos.isBreakevenLocked) ||
+                              (pos.entryPrice > 0 &&
+                                Boolean(pos.stopLossPrice) &&
+                                (isLong
+                                  ? (pos.stopLossPrice as number) >= pos.entryPrice
+                                  : (pos.stopLossPrice as number) <= pos.entryPrice));
+                            if (!pos.stopLossPrice) {
+                              return <span className="text-gray-500 text-[11px]">---</span>;
+                            }
+                            return (
+                              <div
+                                className="flex flex-col"
+                                title={
+                                  isStopInProfit && pos.initialStopLossPrice
+                                    ? `استاپ به محدوده سود منتقل شده (استاپ اولیه: $${formatPrice(pos.initialStopLossPrice)})`
+                                    : 'حد ضرر فعال'
+                                }
+                              >
+                                <div className={`flex items-center gap-1 font-bold ${isStopInProfit ? 'text-emerald-400' : 'text-rose-400'}`}>
+                                  <ShieldAlert className={`w-3 h-3 shrink-0 ${isStopInProfit ? 'text-emerald-400' : 'text-rose-400'}`} />
+                                  <span>${formatPrice(pos.stopLossPrice)}</span>
+                                </div>
+                                {isStopInProfit && (
+                                  <span className="text-[10px] text-emerald-300 font-sans font-bold mt-0.5">
+                                    سر‌به‌سر{pos.breakevenLockR && pos.breakevenLockR > 0 ? ` (+${pos.breakevenLockR}R)` : ' (سود قفل)'}
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          })()}
                         </td>
                         <td className="py-2.5 px-3 text-center">
                           {isTimeStopActive ? (
@@ -4076,24 +4134,50 @@ export const LiveTradingTab: React.FC<LiveTradingTabProps> = ({
                         </td>
                         <td className="py-2.5 px-3 text-white font-bold">${formatPrice(order.price)}</td>
                         <td className="py-2.5 px-3 text-emerald-400">${order.takeProfitPrice ? formatPrice(order.takeProfitPrice) : '---'}</td>
-                        <td className="py-2.5 px-3 text-rose-400">${order.stopLossPrice ? formatPrice(order.stopLossPrice) : '---'}</td>
+                        <td className="py-2.5 px-3">
+                          {(() => {
+                            const entryP = Number(order.price) || 0;
+                            const slP = Number(order.stopLossPrice) || 0;
+                            const isLong = order.positionSide
+                              ? String(order.positionSide).toUpperCase() === 'LONG'
+                              : String(order.side || '').toUpperCase() === 'BUY';
+                            const isHistStopInProfit =
+                              Boolean(order.isBreakevenLocked) ||
+                              (entryP > 0 && slP > 0 && (isLong ? slP >= entryP : slP <= entryP));
+                            if (!order.stopLossPrice) return <span className="text-rose-400">---</span>;
+                            return (
+                              <span className={isHistStopInProfit ? 'text-emerald-400 font-bold' : 'text-rose-400'}>
+                                ${formatPrice(order.stopLossPrice)}
+                                {isHistStopInProfit ? ' (BE)' : ''}
+                              </span>
+                            );
+                          })()}
+                        </td>
                         <td className="py-2.5 px-3 text-center">
                           {(() => {
                             const entryP = Number(order.price) || 0;
                             const slP = Number(order.stopLossPrice) || 0;
                             const tpP = Number(order.takeProfitPrice) || 0;
-                            const slDist = (entryP > 0 && slP > 0) ? Math.abs(entryP - slP) : 0;
-                            const tpDist = (entryP > 0 && tpP > 0) ? Math.abs(tpP - entryP) : 0;
-                            const calculatedRR = slDist > 0 ? parseFloat((tpDist / slDist).toFixed(2)) : (order.riskReward || (matchedDb?.risk_reward ? Number(matchedDb.risk_reward) : null));
                             const exitP = Number(order.exitPrice) || 0;
                             const isLong = order.positionSide
                               ? String(order.positionSide).toUpperCase() === 'LONG'
                               : String(order.side || '').toUpperCase() === 'BUY';
+                            const isHistStopInProfit =
+                              Boolean(order.isBreakevenLocked) ||
+                              (entryP > 0 && slP > 0 && (isLong ? slP >= entryP : slP <= entryP));
+                            const slDist = !isHistStopInProfit && entryP > 0 && slP > 0 ? Math.abs(entryP - slP) : 0;
+                            const tpDist = entryP > 0 && tpP > 0 ? Math.abs(tpP - entryP) : 0;
+                            const calculatedRR =
+                              order.riskReward && Number(order.riskReward) > 0
+                                ? Number(order.riskReward)
+                                : slDist > 0 && tpDist > 0
+                                  ? parseFloat((tpDist / slDist).toFixed(2))
+                                  : (matchedDb?.risk_reward ? Number(matchedDb.risk_reward) : null);
                             let realizedR: number | null = null;
-                            if (slDist > 0 && exitP > 0) {
-                              realizedR = parseFloat(((exitP - entryP) * (isLong ? 1 : -1) / slDist).toFixed(2));
-                            } else if (order.realizedR !== undefined) {
+                            if (order.realizedR !== undefined && order.realizedR !== null) {
                               realizedR = Number(order.realizedR);
+                            } else if (slDist > 0 && exitP > 0) {
+                              realizedR = parseFloat(((exitP - entryP) * (isLong ? 1 : -1) / slDist).toFixed(2));
                             }
 
                             if (!calculatedRR && realizedR === null) {
@@ -4105,7 +4189,7 @@ export const LiveTradingTab: React.FC<LiveTradingTabProps> = ({
                                 {calculatedRR && (
                                   <span
                                     className="font-bold text-xs font-mono text-amber-300 bg-amber-950/60 px-2 py-0.5 rounded border border-amber-500/40 shadow-xs"
-                                    title={`ریسک به ریوارد تارگت: 1 به ${calculatedRR} (فاصله تارگت: ${tpDist.toFixed(4)} | فاصله استاپ: ${slDist.toFixed(4)})`}
+                                    title={`ریسک به ریوارد تارگت: 1 به ${calculatedRR}`}
                                   >
                                     1:{calculatedRR}
                                   </span>
