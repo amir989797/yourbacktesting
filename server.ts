@@ -9955,14 +9955,14 @@ async function runServerScannerCycle(forceAllTimeframes: boolean = false) {
         if (balRes && balRes.returnCode === 0 && Array.isArray(balRes.result)) {
           const usdtBal = balRes.result.find((b: any) => (b.coin || '').toLowerCase() === 'usdt');
           if (usdtBal) {
-            const avail = parseFloat(usdtBal.availableBalance || '0');
-            if (avail > 0) availableBalance = avail;
+            const avail = parseFloat(usdtBal.availableBalance ?? usdtBal.available ?? '0');
+            if (Number.isFinite(avail) && avail >= 0) availableBalance = avail;
           }
         } else {
           const detailRes = await requestXtApi('GET', '/future/user/v1/balance/detail', 'application/x-www-form-urlencoded', { coin: 'usdt' });
           if (detailRes && detailRes.returnCode === 0 && detailRes.result) {
-            const avail = parseFloat(detailRes.result.availableBalance || '0');
-            if (avail > 0) availableBalance = avail;
+            const avail = parseFloat(detailRes.result.availableBalance ?? detailRes.result.available ?? '0');
+            if (Number.isFinite(avail) && avail >= 0) availableBalance = avail;
           }
         }
       } catch (e) {
@@ -10836,6 +10836,17 @@ async function runServerScannerCycle(forceAllTimeframes: boolean = false) {
             }
 
             const orderQty = xtSizing.contractQty;
+            const liveRequiredMargin = chosen.maxLeverage > 0 ? xtSizing.nominalUsdt / chosen.maxLeverage : xtSizing.nominalUsdt;
+            if (remainingFreeBalance < liveRequiredMargin) {
+              if (isSinglePositionMode) isPlacingGlobalOrder = false;
+              addServerScannerLog(
+                'warning',
+                `⚠️ [${currentTf}] مارجین آزاد حساب ناکافی است برای ${chosen.symbol.toUpperCase()}: مارجین موردنیاز ${liveRequiredMargin.toFixed(2)}$ > موجودی آزاد ${remainingFreeBalance.toFixed(2)}$ (سفارش ارسال نشد).`,
+                chosen.symbol,
+                currentTf
+              );
+              continue;
+            }
 
             // Adjust leverage on XT first
             try {

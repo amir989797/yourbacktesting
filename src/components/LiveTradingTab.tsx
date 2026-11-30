@@ -2001,7 +2001,7 @@ export const LiveTradingTab: React.FC<LiveTradingTabProps> = ({
       </div>
 
       {/* ۲. کارت‌های اصلی: موجودی حساب، وضعیت سود و ضرر، کنترل اسکنر ۵ دقیقه‌ای */}
-      <div className="p-4 space-y-4">
+      <div className="p-4 pb-16 space-y-5">
         {/* خلاصه وضعیت و کانفیگ فعال سرور (Server Single Source of Truth) */}
         {serverActiveConfig && (
           <div className="bg-[#101520] border border-[#223046] rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs shadow-md">
@@ -3117,68 +3117,6 @@ export const LiveTradingTab: React.FC<LiveTradingTabProps> = ({
               </div>
             </div>
 
-            {/* هشدار انطباق تنظیمات زنده با بکتست نهایی */}
-            {(() => {
-              const effRiskUsd = riskMode === 'fixed'
-                ? riskAmountFixed
-                : ((balance.availableBalance > 0 ? balance.availableBalance : 100) * riskPercent) / 100;
-              const needsMaxCandlesWarn = selectedStrategy !== 'strategy_4_ml_zigzag' && maxCandlesToEnter !== 100;
-              const needsMlRiskWarn = selectedStrategy === 'strategy_4_ml_zigzag' && effRiskUsd < 0.55;
-              const needsSmallRiskWarn = effRiskUsd < 5;
-              if (!needsMaxCandlesWarn && !needsSmallRiskWarn) return null;
-              return (
-                <div className="p-3 rounded-xl bg-amber-950/30 border border-amber-500/40 text-[11px] space-y-2 text-amber-100 mt-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="font-bold flex items-center gap-1.5 text-amber-300">
-                      <AlertTriangle className="w-4 h-4 shrink-0" />
-                      <span>توصیه‌های تطبیق کامل ترید زنده با بکتست:</span>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {needsMaxCandlesWarn && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setMaxCandlesToEnter(100);
-                            showToast('✅ سقف کندل ورود روی 100 مطابق بکتست تنظیم شد.');
-                          }}
-                          className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-black font-bold text-[10px] cursor-pointer transition-colors"
-                        >
-                          تنظیم سقف کندل ورود روی ۱۰۰
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                  <ul className="list-disc pr-4 space-y-0.5 text-amber-200/90 leading-relaxed">
-                    {needsMaxCandlesWarn && (
-                      <li>
-                        سقف کندل ورود در زنده <strong>{maxCandlesToEnter}</strong> است (در بکتست نهایی: <strong>100</strong>).
-                      </li>
-                    )}
-                    {needsMlRiskWarn && (
-                      <li className="text-rose-200">
-                        <strong>هشدار اجرای استراتژی ۴:</strong> بودجه ریسک فعلی معادل <strong>${effRiskUsd.toFixed(2)}</strong> است، اما به دلیل حداقل استاپ <strong>{activeMlModelSummary?.minSlPct ?? 4.5}%</strong> در ML v10 و حداقل سفارش <strong>$5 تا $10 XT</strong>، کمترین زیان استاپ ۱ قرارداد بین <strong>$0.23 تا $0.50+</strong> است و اکثر سیگنال‌ها به‌دلیل بودجه ریسک رد می‌شوند (برای اجرا، ریسک ثابت حداقل <strong>$0.60–$1.00</strong> یا افزایش موجودی توصیه می‌شود).
-                      </li>
-                    )}
-                    {needsSmallRiskWarn && !needsMlRiskWarn && (
-                      <li>
-                        با ریسک دلاری زیر <strong>۵ دلار</strong> و کف سفارش <strong>$5 XT</strong>، رندشدن قراردادهای صحیح XT باعث نوسان نسبت حجم/ریسک و سهم کارمزد نسبت به بکتست ۱۰۰ دلاری می‌شود.
-                      </li>
-                    )}
-                  </ul>
-                </div>
-              );
-            })()}
-
-            {/* راهنمای نحوه محاسبه دقیق حجم بر اساس Step Size صرافی بایننس و XT */}
-            <div className="p-2.5 rounded-xl bg-cyan-950/25 border border-cyan-800/35 text-[11px] space-y-1 text-cyan-200 mt-3">
-              <div className="font-bold flex items-center gap-1.5 text-cyan-300">
-                <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-cyan-400" />
-                <span>محاسبه دقیق حجم بر اساس حداقل اعشار (Step Size) و کارمزد صرافی:</span>
-              </div>
-              <p className="text-gray-300 leading-relaxed text-[10px]">
-                صرافی‌های بایننس و XT به دلیل قوانین گام حجم (Lot Size Step)، اجازه اعشار نامحدود نمی‌دهند (مثلاً ۰.۰۰۱ برای BTC و ۱ برای DOGE). موتور مدیریت ریسک برنامه، حجم سفارش را دقیقاً به پایین (Floor) گرد می‌کند تا در صورت فعال‌شدن Stop Loss، زیان محقق‌شده شما هرگز از سقف بودجه ریسک (مثلاً ۱۰۰ دلار) بیشتر نشود (مثلاً ۹۸.۵$ یا ۹۹.۱$ با احتساب کارمزد ورود و خروج).
-              </p>
-            </div>
           </div>
 
           {/* ستون ۳: کنسول مانیتورینگ زنده اسکنر و تاریخچه سفارشات زنده صرافی */}
@@ -3237,7 +3175,7 @@ export const LiveTradingTab: React.FC<LiveTradingTabProps> = ({
 
             {/* تب ۱: لاگ‌های اسکنر زنده */}
             {activeLogTab === 'scanner' && (
-              <div className="flex-1 bg-[#0b0e14] p-2.5 rounded-xl border border-[#1b2230] font-mono text-[11px] overflow-y-auto max-h-[260px] space-y-1.5">
+              <div className="flex-1 bg-[#0b0e14] p-2.5 rounded-xl border border-[#1b2230] font-mono text-[11px] overflow-y-auto min-h-[340px] max-h-[520px] space-y-1.5">
                 {scanLogs.length === 0 ? (
                   <div className="text-gray-500 text-center py-8">
                     اسکنر آماده است. برای شروع مداوم در سرور، دکمه «شروع اتوپایلوت سرور» را بزنید.
@@ -3251,8 +3189,8 @@ export const LiveTradingTab: React.FC<LiveTradingTabProps> = ({
                           ? 'text-amber-300 bg-amber-950/30 p-1 rounded'
                           : log.type === 'success'
                           ? 'text-emerald-400'
-                          : log.type === 'warning'
-                          ? 'text-rose-400'
+                          : log.type === 'warning' || (log.type as string) === 'error'
+                          ? 'text-rose-400 bg-rose-950/25 p-1 rounded'
                           : 'text-gray-400'
                       }`}
                     >
@@ -3271,7 +3209,7 @@ export const LiveTradingTab: React.FC<LiveTradingTabProps> = ({
 
             {/* تب ۲: تاریخچه سفارشات زنده ارسال‌شده به صرافی XT */}
             {activeLogTab === 'execution' && (
-              <div className="flex-1 bg-[#0b0e14] p-2 rounded-xl border border-[#1b2230] overflow-y-auto max-h-[260px] space-y-2">
+              <div className="flex-1 bg-[#0b0e14] p-2 rounded-xl border border-[#1b2230] overflow-y-auto min-h-[340px] max-h-[520px] space-y-2">
                 {serverExecutionLogs.length === 0 ? (
                   <div className="text-gray-500 text-center py-8 text-xs">
                     هنوز سفارشی به صرافی ارسال نشده است. برای راستی‌آزمایی اتصال، روی «تست معامله لایو ($0.1 Risk)» کلیک کنید.
@@ -3351,7 +3289,7 @@ export const LiveTradingTab: React.FC<LiveTradingTabProps> = ({
 
             {/* تب ۳: سیگنال‌های فعال کشف‌شده در بک‌اند سرور */}
             {activeLogTab === 'signals' && (
-              <div className="flex-1 bg-[#0b0e14] p-2 rounded-xl border border-[#1b2230] overflow-y-auto max-h-[260px] space-y-2">
+              <div className="flex-1 bg-[#0b0e14] p-2 rounded-xl border border-[#1b2230] overflow-y-auto min-h-[340px] max-h-[520px] space-y-2">
                 {serverActiveSignals.length === 0 ? (
                   <div className="text-gray-500 text-center py-8 text-xs space-y-1">
                     <div>در آخرین اسکن سرور هیچ سیگنال شکست جدیدی یافت نشد.</div>
@@ -3416,8 +3354,8 @@ export const LiveTradingTab: React.FC<LiveTradingTabProps> = ({
         </div>
 
         {/* ۴. جدول پوزیشن‌های باز جاری (Open Positions) */}
-        <div className="bg-[#10141d] rounded-2xl border border-[#222b3c] p-4 space-y-3">
-          <div className="flex items-center justify-between pb-2 border-b border-[#1c2433]">
+        <div className="bg-[#10141d] rounded-2xl border border-[#222b3c] p-4 space-y-3 min-h-[340px] flex flex-col">
+          <div className="flex items-center justify-between pb-2 border-b border-[#1c2433] shrink-0">
             <div className="flex items-center gap-2">
               <Crosshair className="w-4 h-4 text-emerald-400" />
               <h3 className="text-xs font-bold text-white">پوزیشن‌های معاملاتی باز (Active Positions)</h3>
@@ -3459,11 +3397,11 @@ export const LiveTradingTab: React.FC<LiveTradingTabProps> = ({
           </div>
 
           {positions.length === 0 ? (
-            <div className="text-center py-6 text-gray-500 text-xs">
+            <div className="flex-1 flex items-center justify-center text-center py-12 text-gray-500 text-xs">
               در حال حاضر هیچ پوزیشن بازی وجود ندارد. پس از تایید اولین شکست در اسکن خودکار، پوزیشن به صورت خودکار اینجا ثبت می‌شود.
             </div>
           ) : (
-            <div className="overflow-x-auto">
+            <div className="flex-1 overflow-x-auto overflow-y-auto max-h-[520px]">
               <table className="w-full text-xs text-right">
                 <thead>
                   <tr className="text-gray-400 border-b border-[#1f2838] text-[11px]">
