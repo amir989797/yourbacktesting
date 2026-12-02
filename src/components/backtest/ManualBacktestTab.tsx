@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   Sparkles,
   Sliders,
@@ -176,6 +176,14 @@ export interface ManualBacktestTabProps {
   handleStartIncrementalScan?: () => void;
   skippedSymbols?: { symbol: string; reason: string }[];
   onRemoveSkippedSymbols?: (symbolsToRemove: string[]) => void;
+  lastRunMlMeta?: {
+    modelId?: string | null;
+    modelName?: string | null;
+    version?: number | null;
+    useAce?: boolean;
+  } | null;
+  aceTargetedTradesCount?: number;
+  aceTotalTradesCount?: number;
 }
 
 export const ManualBacktestTab: React.FC<ManualBacktestTabProps> = ({
@@ -191,6 +199,9 @@ export const ManualBacktestTab: React.FC<ManualBacktestTabProps> = ({
   handleStartIncrementalScan,
   skippedSymbols = [],
   onRemoveSkippedSymbols,
+  lastRunMlMeta = null,
+  aceTargetedTradesCount = 0,
+  aceTotalTradesCount = 0,
   onOpenAllowedPairsModal,
   onQuickSelectSymbols,
   onOpenTimeRangeModal,
@@ -311,7 +322,22 @@ export const ManualBacktestTab: React.FC<ManualBacktestTabProps> = ({
 }) => {
   const [isSkippedModalOpen, setIsSkippedModalOpen] = useState<boolean>(false);
   const [activeMlId, setActiveMlId] = useState<string>(() => getActiveMlModel()?.id || PRETRAINED_XT_5M_ML_MODEL.id);
+  const [activeMlUseAce, setActiveMlUseAce] = useState<boolean>(() => Boolean(getActiveMlModel()?.useAceLiquidityTarget));
   const [isSwitchingMl, setIsSwitchingMl] = useState<boolean>(false);
+
+  useEffect(() => {
+    const syncActiveMl = (ev?: Event) => {
+      const detail = (ev as CustomEvent)?.detail;
+      const cur = detail && detail.id ? detail : getActiveMlModel();
+      if (cur?.id) {
+        setActiveMlId(cur.id);
+        setActiveMlUseAce(Boolean(cur.useAceLiquidityTarget));
+      }
+    };
+    syncActiveMl();
+    window.addEventListener('ml-active-model-updated', syncActiveMl);
+    return () => window.removeEventListener('ml-active-model-updated', syncActiveMl);
+  }, []);
 
   const handleSwitchMlVersion = async (targetModel: typeof PRETRAINED_XT_5M_ML_MODEL) => {
     if (isSwitchingMl || isScanning) return;
@@ -319,6 +345,7 @@ export const ManualBacktestTab: React.FC<ManualBacktestTabProps> = ({
     try {
       setActiveMlModel(targetModel);
       setActiveMlId(targetModel.id);
+      setActiveMlUseAce(Boolean(targetModel.useAceLiquidityTarget));
       await fetch('/api/ml/activate-model', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -360,7 +387,7 @@ export const ManualBacktestTab: React.FC<ManualBacktestTabProps> = ({
                           disabled={isScanning || isSwitchingMl}
                           onClick={() => handleSwitchMlVersion(PRETRAINED_XT_5M_ML_MODEL)}
                           className={`px-2 py-0.5 rounded font-bold border cursor-pointer transition-colors ${
-                            !getActiveMlModel()?.useAceLiquidityTarget && activeMlId === PRETRAINED_XT_5M_ML_MODEL.id
+                            !activeMlUseAce && activeMlId === PRETRAINED_XT_5M_ML_MODEL.id
                               ? 'bg-emerald-500/30 border-emerald-400 text-emerald-100'
                               : 'bg-[#131a26] border-slate-700 text-slate-300 hover:border-slate-500'
                           }`}
@@ -372,7 +399,7 @@ export const ManualBacktestTab: React.FC<ManualBacktestTabProps> = ({
                           disabled={isScanning || isSwitchingMl}
                           onClick={() => handleSwitchMlVersion(PRETRAINED_XT_5M_ML_MODEL_V11)}
                           className={`px-2 py-0.5 rounded font-bold border cursor-pointer transition-colors ${
-                            Boolean(getActiveMlModel()?.useAceLiquidityTarget) || activeMlId === PRETRAINED_XT_5M_ML_MODEL_V11.id
+                            activeMlUseAce || activeMlId === PRETRAINED_XT_5M_ML_MODEL_V11.id
                               ? 'bg-amber-500/30 border-amber-400 text-amber-100'
                               : 'bg-[#131a26] border-slate-700 text-slate-300 hover:border-slate-500'
                           }`}
@@ -381,7 +408,7 @@ export const ManualBacktestTab: React.FC<ManualBacktestTabProps> = ({
                         </button>
                       </div>
                       <div>
-                        تنظیمات زیگزاگ، حدضرر/تارگت، خروج زمانی و فیلتر ATR/کشیدگی مستقیماً از مدل ML فعال خوانده می‌شوند ({getActiveMlModel()?.useAceLiquidityTarget ? 'نسخه v11: تارگت نزدیک‌ترین پیوت نقدینگی A/C/E در ۳۰۰ کندل با بازه ۰.۸R تا ۲.۲R' : 'نسخه v10: تارگت ثابت 1:1.60'}).
+                        تنظیمات زیگزاگ، حدضرر/تارگت، خروج زمانی و فیلتر ATR/کشیدگی مستقیماً از مدل ML فعال خوانده می‌شوند ({activeMlUseAce ? 'نسخه v11: تارگت نزدیک‌ترین پیوت نقدینگی A/C/E در ۳۰۰ کندل با بازه ۰.۸R تا ۲.۲R' : 'نسخه v10: تارگت ثابت 1:1.60'}).
                       </div>
                     </div>
                   )}
@@ -1443,7 +1470,38 @@ export const ManualBacktestTab: React.FC<ManualBacktestTabProps> = ({
 
             {/* کارت‌های آمار استراتژی در تب اسکن */}
             {results.length > 0 && (
-              <div className="p-3 bg-[#0f131c] border border-[#232c3d] rounded-xl shrink-0">
+              <div className="p-3 bg-[#0f131c] border border-[#232c3d] rounded-xl shrink-0 space-y-2.5">
+                {selectedStrategyId === 'strategy_4_ml_zigzag' && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-[#141a26] border border-slate-700/70 text-[11px]">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-slate-400">مدل اجراشده در این تست:</span>
+                      <span
+                        className={`font-bold px-2 py-0.5 rounded border ${
+                          (lastRunMlMeta ? lastRunMlMeta.useAce : activeMlUseAce)
+                            ? 'bg-amber-500/20 border-amber-400/50 text-amber-200'
+                            : 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
+                        }`}
+                      >
+                        {lastRunMlMeta?.version
+                          ? `v${lastRunMlMeta.version} — ${lastRunMlMeta.useAce ? 'تارگت نقدینگی A/C/E' : 'تارگت ثابت 1.60R'}`
+                          : activeMlUseAce
+                          ? 'v11 — تارگت نقدینگی A/C/E'
+                          : 'v10 — تارگت ثابت 1.60R'}
+                      </span>
+                    </div>
+                    <div className="font-mono text-slate-300">
+                      تارگت پیوت A/C/E:{' '}
+                      <span className={aceTargetedTradesCount > 0 ? 'text-amber-300 font-bold' : 'text-slate-400'}>
+                        {aceTargetedTradesCount} از {aceTotalTradesCount} معامله
+                      </span>
+                      {aceTotalTradesCount > 0 && (
+                        <span className="text-slate-400 mr-1.5">
+                          ({((aceTargetedTradesCount / aceTotalTradesCount) * 100).toFixed(1)}٪ پیوت A/C/E · مابقی 1.60R)
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                )}
                 <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2 text-xs">
                   <div className="p-2.5 rounded-xl bg-[#141924] border border-[#263143]">
                     <span className="text-[10px] text-gray-400 block mb-0.5">ارزهای بررسی‌شده</span>

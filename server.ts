@@ -3987,6 +3987,10 @@ const serverBacktestState = {
   dataSizeFormatted: '0 B',
   requestedSymbolsCount: 0,
   skippedSymbols: [] as { symbol: string; reason: string }[],
+  activeMlModelId: null as string | null,
+  activeMlModelName: null as string | null,
+  activeMlModelVersion: null as number | null,
+  useAceLiquidityTarget: false,
 };
 
 function getRangeDatasetId(exchange: string, timeframe: string, startTime?: number | null, endTime?: number | null): string {
@@ -4804,7 +4808,33 @@ async function runServerBacktestCycle(params: {
     await getXtSymbolsOpenApiMap().catch(() => {});
   }
 
-  console.log(`[Server Backtest] 🚀 Starting cycle: Dataset=${datasetId}, Exchange=${effectiveExchange}, Mode=${incrementalSync ? 'INCREMENTAL_SYNC' : (forceRedownload ? 'FORCE_REDOWNLOAD' : 'SMART_DB')}, Strategy=${strategyId}, ATR=${atrPeriod}, Mult=${atrMultiplier}, minCandles=${minCandles}, minLong=${minCandlesForLongLeg}, minBlue=${minCandlesForBlueLeg}, longMult=${longLegAtrMultiplier}, blueMult=${blueLegAtrMultiplier}, blue%=${maxBlueLegPercent}, breakoutMult=${maxBreakoutAtrMultiplier}, RR=${maxRiskReward}, minATR%=${minAtrPercent}, RSI=${s2RsiThreshold}, minPivotATR=${minEntryPivotAtr}, slSlip=${slSlippagePercent}%, timeStop=${timeStopCandles}, maxPosRatio=${maxPositionToRiskRatio}, capital=${capital}, risk=${riskPercent}%`);
+  let resolvedMlModel = getActiveMlModel();
+  if (strategyId === 'strategy_4_ml_zigzag' && typeof cfg.activeMlModelId === 'string' && cfg.activeMlModelId.trim()) {
+    const reqMlId = cfg.activeMlModelId.trim();
+    if (resolvedMlModel?.id !== reqMlId) {
+      const embeddedMatch = PRETRAINED_ML_MODELS.find((m) => m.id === reqMlId);
+      if (embeddedMatch) {
+        resolvedMlModel = embeddedMatch;
+      } else {
+        const localFound = readLocalMlModelsStore().models.find((m) => m.id === reqMlId);
+        if (localFound && Array.isArray(localFound.trees) && localFound.trees.length > 0) {
+          resolvedMlModel = localFound;
+        }
+      }
+    }
+  }
+  const resolvedUseAce =
+    strategyId === 'strategy_4_ml_zigzag'
+      ? (typeof cfg.useAceLiquidityTarget === 'boolean'
+          ? cfg.useAceLiquidityTarget
+          : Boolean(resolvedMlModel?.useAceLiquidityTarget))
+      : false;
+  serverBacktestState.activeMlModelId = strategyId === 'strategy_4_ml_zigzag' ? (resolvedMlModel?.id || null) : null;
+  serverBacktestState.activeMlModelName = strategyId === 'strategy_4_ml_zigzag' ? (resolvedMlModel?.name || null) : null;
+  serverBacktestState.activeMlModelVersion = strategyId === 'strategy_4_ml_zigzag' ? (resolvedMlModel?.version ?? null) : null;
+  serverBacktestState.useAceLiquidityTarget = resolvedUseAce;
+
+  console.log(`[Server Backtest] 🚀 Starting cycle: Dataset=${datasetId}, Exchange=${effectiveExchange}, Mode=${incrementalSync ? 'INCREMENTAL_SYNC' : (forceRedownload ? 'FORCE_REDOWNLOAD' : 'SMART_DB')}, Strategy=${strategyId}${strategyId === 'strategy_4_ml_zigzag' ? `, ML=${resolvedMlModel?.id} (v${resolvedMlModel?.version}, useAce=${resolvedUseAce})` : ''}, ATR=${atrPeriod}, Mult=${atrMultiplier}, minCandles=${minCandles}, minLong=${minCandlesForLongLeg}, minBlue=${minCandlesForBlueLeg}, longMult=${longLegAtrMultiplier}, blueMult=${blueLegAtrMultiplier}, blue%=${maxBlueLegPercent}, breakoutMult=${maxBreakoutAtrMultiplier}, RR=${maxRiskReward}, minATR%=${minAtrPercent}, RSI=${s2RsiThreshold}, minPivotATR=${minEntryPivotAtr}, slSlip=${slSlippagePercent}%, timeStop=${timeStopCandles}, maxPosRatio=${maxPositionToRiskRatio}, capital=${capital}, risk=${riskPercent}%`);
 
   const processSymbolStrategy = (pair: { symbol: string; baseAsset: string; quoteAsset: string }, candles: CandleData[]) => {
     if (!candles || candles.length < 50) return null;
@@ -4853,19 +4883,16 @@ async function runServerBacktestCycle(params: {
       optS2RsiThreshold: s2RsiThreshold,
       minEntryPivotAtr,
       optMinEntryPivotAtr: minEntryPivotAtr,
-      useAceLiquidityTarget:
-        typeof cfg.useAceLiquidityTarget === 'boolean'
-          ? cfg.useAceLiquidityTarget
-          : undefined,
-      acePivotLookbackCandles: cfg.acePivotLookbackCandles,
-      aceMinRR: cfg.aceMinRR,
-      aceMaxRR: cfg.aceMaxRR,
+      useAceLiquidityTarget: isMlStrategy ? resolvedUseAce : undefined,
+      acePivotLookbackCandles: cfg.acePivotLookbackCandles ?? resolvedMlModel?.acePivotLookbackCandles,
+      aceMinRR: cfg.aceMinRR ?? resolvedMlModel?.aceMinRR,
+      aceMaxRR: cfg.aceMaxRR ?? resolvedMlModel?.aceMaxRR,
       timeframe,
     };
 
     let backtestRes: any;
     if (isMlStrategy) {
-      backtestRes = runStrategy4MlBacktest(candles, stratConfig, atrResult.atrValues);
+      backtestRes = runStrategy4MlBacktest(candles, stratConfig, atrResult.atrValues, resolvedMlModel);
     } else if (strategyId === 'strategy_3_ab_midpoint') {
       backtestRes = runStrategy3Backtest(candles, zzResult.points, legs, stratConfig, atrResult.atrValues, atrMultiplier, minCandles);
     } else if (strategyId === 'strategy_2_next_pivot') {
@@ -5605,13 +5632,9 @@ async function runServerBacktestCycle(params: {
     const persistedCfg = {
       ...cfg,
       engineVersion: ENGINE_PARITY_VERSION,
-      activeMlModelId: strategyId === 'strategy_4_ml_zigzag' ? getActiveMlModel()?.id : undefined,
-      useAceLiquidityTarget:
-        strategyId === 'strategy_4_ml_zigzag'
-          ? (typeof cfg.useAceLiquidityTarget === 'boolean'
-              ? cfg.useAceLiquidityTarget
-              : Boolean(getActiveMlModel()?.useAceLiquidityTarget))
-          : undefined,
+      activeMlModelId: strategyId === 'strategy_4_ml_zigzag' ? resolvedMlModel?.id : undefined,
+      activeMlModelVersion: strategyId === 'strategy_4_ml_zigzag' ? resolvedMlModel?.version : undefined,
+      useAceLiquidityTarget: strategyId === 'strategy_4_ml_zigzag' ? resolvedUseAce : undefined,
       exchange: effectiveExchange,
       slSlippagePercent,
       entryCommissionPercent: entryCommission,
@@ -12570,16 +12593,21 @@ app.post('/api/ml/train-start', async (req, res) => {
             const side: 1 | -1 = ev.side === 'BUY' ? 1 : -1;
             const slDist = Math.max(ev.close * (minSlPct / 100), slAtrMult * ev.atr);
             let tpDist = slDist * targetRR;
-            if (
-              useAceLiquidityTarget &&
-              ev.aceTargetPrice !== undefined &&
-              ev.aceTargetPrice > 0 &&
-              (ev.aceTargetBarsAgo === undefined || ev.aceTargetBarsAgo <= acePivotLookbackCandles)
-            ) {
-              const candDist = ev.side === 'BUY' ? ev.aceTargetPrice - ev.close : ev.close - ev.aceTargetPrice;
-              const candRR = slDist > 0 ? candDist / slDist : 0;
-              if (candDist > 0 && candRR >= aceMinRR && candRR <= aceMaxRR) {
-                tpDist = candDist;
+            if (useAceLiquidityTarget && slDist > 0) {
+              const cands =
+                ev.aceCandidates && ev.aceCandidates.length > 0
+                  ? ev.aceCandidates
+                  : ev.aceTargetPrice !== undefined && ev.aceTargetPrice > 0
+                  ? [{ price: ev.aceTargetPrice, label: ev.aceTargetLabel || ('A' as const), barsAgo: ev.aceTargetBarsAgo ?? 1 }]
+                  : [];
+              for (const cand of cands) {
+                if (!(cand.price > 0) || cand.barsAgo > acePivotLookbackCandles) continue;
+                const candDist = ev.side === 'BUY' ? cand.price - ev.close : ev.close - cand.price;
+                const candRR = candDist / slDist;
+                if (candDist > 0 && candRR >= aceMinRR && candRR <= aceMaxRR) {
+                  tpDist = candDist;
+                  break;
+                }
               }
             }
             const sim = simulateCausalOutcome(

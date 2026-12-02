@@ -48,7 +48,7 @@ import {
 import { fetchXtPairs } from '../services/xt';
 import { calculateATR, calculateAtrZigZag, analyzeZigZagLegs } from '../utils/indicators';
 import { runStrategy1Backtest, runStrategy2Backtest, runStrategy3Backtest, runStrategy4MlBacktest } from '../utils/strategyEngine';
-import { setActiveMlModel, type ZigZagMlModel } from '../utils/zigzagMlEngine';
+import { getActiveMlModel, setActiveMlModel, type ZigZagMlModel } from '../utils/zigzagMlEngine';
 import { MlStrategyTab } from './backtest/MlStrategyTab';
 import {
   saveTestConfig,
@@ -748,6 +748,12 @@ export const BacktestScannerModal: React.FC<BacktestScannerModalProps> = ({
     return [];
   });
 
+  const [lastRunMlMeta, setLastRunMlMeta] = useState<{
+    modelId?: string | null;
+    modelName?: string | null;
+    version?: number | null;
+    useAce?: boolean;
+  } | null>(null);
   const [allCollectedTrades, setAllCollectedTrades] = useState<StrategyTrade[]>(() => {
     try {
       const saved = localStorage.getItem('backtest_scanned_trades_v2');
@@ -1563,6 +1569,14 @@ export const BacktestScannerModal: React.FC<BacktestScannerModalProps> = ({
                 if (Array.isArray(fullTradesData.state.skippedSymbols)) {
                   setSkippedSymbols(fullTradesData.state.skippedSymbols);
                 }
+                if (fullTradesData.state.activeMlModelId) {
+                  setLastRunMlMeta({
+                    modelId: fullTradesData.state.activeMlModelId,
+                    modelName: fullTradesData.state.activeMlModelName,
+                    version: fullTradesData.state.activeMlModelVersion,
+                    useAce: Boolean(fullTradesData.state.useAceLiquidityTarget),
+                  });
+                }
               }
             } catch {}
 
@@ -1630,6 +1644,14 @@ export const BacktestScannerModal: React.FC<BacktestScannerModalProps> = ({
                 const fullTradesData = await fullTradesRes.json();
                 if (Array.isArray(fullTradesData?.state?.allTrades) && isMounted) {
                   setAllCollectedTrades(fullTradesData.state.allTrades);
+                }
+                if (fullTradesData?.state?.activeMlModelId && isMounted) {
+                  setLastRunMlMeta({
+                    modelId: fullTradesData.state.activeMlModelId,
+                    modelName: fullTradesData.state.activeMlModelName,
+                    version: fullTradesData.state.activeMlModelVersion,
+                    useAce: Boolean(fullTradesData.state.useAceLiquidityTarget),
+                  });
                 }
               } catch {}
             }
@@ -1780,6 +1802,22 @@ export const BacktestScannerModal: React.FC<BacktestScannerModalProps> = ({
             optS2RsiThreshold: overrideConfig?.s2RsiThreshold !== undefined ? overrideConfig.s2RsiThreshold : optS2RsiThreshold,
             minEntryPivotAtr: overrideConfig?.minEntryPivotAtr !== undefined ? overrideConfig.minEntryPivotAtr : optMinEntryPivotAtr,
             optMinEntryPivotAtr: overrideConfig?.minEntryPivotAtr !== undefined ? overrideConfig.minEntryPivotAtr : optMinEntryPivotAtr,
+            ...(selectedStrategyId === 'strategy_4_ml_zigzag'
+              ? (() => {
+                  const ml = getActiveMlModel();
+                  const useAce =
+                    typeof overrideConfig?.useAceLiquidityTarget === 'boolean'
+                      ? overrideConfig.useAceLiquidityTarget
+                      : Boolean(ml?.useAceLiquidityTarget);
+                  return {
+                    activeMlModelId: ml?.id,
+                    useAceLiquidityTarget: useAce,
+                    acePivotLookbackCandles: overrideConfig?.acePivotLookbackCandles ?? ml?.acePivotLookbackCandles ?? 300,
+                    aceMinRR: overrideConfig?.aceMinRR ?? ml?.aceMinRR ?? 0.8,
+                    aceMaxRR: overrideConfig?.aceMaxRR ?? ml?.aceMaxRR ?? 2.2,
+                  };
+                })()
+              : {}),
           },
         }),
       });
@@ -4623,6 +4661,9 @@ export const BacktestScannerModal: React.FC<BacktestScannerModalProps> = ({
             }}
             handleStartIncrementalScan={handleStartIncrementalScan}
             skippedSymbols={skippedSymbols}
+            lastRunMlMeta={lastRunMlMeta}
+            aceTargetedTradesCount={effectivePortfolioTrades.filter((t) => Boolean(t.aceTargetPrice) || Boolean(t.aceTargetLabel) || Boolean(t.reason && t.reason.includes('نقدینگی'))).length}
+            aceTotalTradesCount={effectivePortfolioTrades.length}
             onRemoveSkippedSymbols={handleRemoveSkippedSymbolsFromAllowed}
           />
         )}
@@ -4807,6 +4848,11 @@ export const BacktestScannerModal: React.FC<BacktestScannerModalProps> = ({
               refreshTrigger={`${isScanning}-${results.length}-${allCollectedTrades.length}`}
               onApplyMlStrategyToScanner={(model: ZigZagMlModel) => {
                 setActiveMlModel(model);
+                fetch('/api/ml/activate-model', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ modelId: model.id }),
+                }).catch(() => {});
                 try {
                   window.dispatchEvent(new CustomEvent('ml-active-model-updated', { detail: model }));
                 } catch {}
@@ -4831,7 +4877,7 @@ export const BacktestScannerModal: React.FC<BacktestScannerModalProps> = ({
                 setOptTimeStopCandles(model.timeStopCandles);
                 setOptMinAtrPercent(model.minAtrPct);
                 setActiveTab('scanner');
-                showToast(`مدل «${model.name}» روی استراتژی ۴ (${(model.exchange || 'xt').toUpperCase()} ${model.timeframe}) اعمال شد و با ترید زنده همگام گردید.`);
+                showToast(`مدل «${model.name}» (${model.useAceLiquidityTarget ? 'تارگت پیوت نقدینگی A/C/E' : 'تارگت ثابت R:R'}) روی اسکن دستی استراتژی ۴ اعمال و با سرور همگام شد.`);
               }}
             />
           </div>

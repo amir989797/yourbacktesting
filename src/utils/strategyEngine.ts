@@ -1910,6 +1910,11 @@ export function runStrategy4MlBacktest(
   const effectiveMinStretchPct = baseMinStretchPct * tfThresholdScale;
   const effectiveMinAtrPct = model.minAtrPct * tfThresholdScale;
 
+  const aceLookbackCandles = Math.max(
+    20,
+    Number(config.acePivotLookbackCandles ?? model.acePivotLookbackCandles ?? 300) || 300
+  );
+
   const events = extractCausalZigZagEvents(
     candles,
     model.zigzagParams,
@@ -1917,7 +1922,8 @@ export function runStrategy4MlBacktest(
     useProvidedAtr ? atrValues : undefined,
     0,
     effectiveMinStretchPct,
-    activeTf
+    activeTf,
+    aceLookbackCandles
   );
 
   if (events.length === 0) {
@@ -1938,10 +1944,6 @@ export function runStrategy4MlBacktest(
     typeof config.useAceLiquidityTarget === 'boolean'
       ? config.useAceLiquidityTarget
       : Boolean(model.useAceLiquidityTarget);
-  const aceLookbackCandles = Math.max(
-    20,
-    Number(config.acePivotLookbackCandles ?? model.acePivotLookbackCandles ?? 300) || 300
-  );
   const aceMinRR = Math.max(0.1, Number(config.aceMinRR ?? model.aceMinRR ?? 0.8) || 0.8);
   const aceMaxRR = Math.max(aceMinRR, Number(config.aceMaxRR ?? model.aceMaxRR ?? 2.2) || 2.2);
   const beTriggerR = model.beTriggerR && model.beTriggerR > 0 ? model.beTriggerR : 0;
@@ -1977,22 +1979,26 @@ export function runStrategy4MlBacktest(
     let matchedAceTargetPrice: number | undefined;
     let matchedAceTargetLabel: 'A' | 'C' | 'E' | undefined;
 
-    if (
-      useAceLiquidityTarget &&
-      ev.aceTargetPrice &&
-      ev.aceTargetPrice > 0 &&
-      (ev.aceTargetBarsAgo ?? 999999) <= aceLookbackCandles
-    ) {
-      const isRightSide = direction === 'BUY' ? ev.aceTargetPrice > entryPrice : ev.aceTargetPrice < entryPrice;
-      if (isRightSide && slDist > 0) {
-        const candidateDist = Math.abs(ev.aceTargetPrice - entryPrice);
+    if (useAceLiquidityTarget && slDist > 0) {
+      const candidates =
+        ev.aceCandidates && ev.aceCandidates.length > 0
+          ? ev.aceCandidates
+          : ev.aceTargetPrice && ev.aceTargetPrice > 0
+          ? [{ price: ev.aceTargetPrice, label: ev.aceTargetLabel || ('A' as const), barsAgo: ev.aceTargetBarsAgo ?? 1 }]
+          : [];
+      for (const cand of candidates) {
+        if (!(cand.price > 0) || cand.barsAgo > aceLookbackCandles) continue;
+        const isRightSide = direction === 'BUY' ? cand.price > entryPrice : cand.price < entryPrice;
+        if (!isRightSide) continue;
+        const candidateDist = Math.abs(cand.price - entryPrice);
         const candidateRR = candidateDist / slDist;
         if (candidateRR >= aceMinRR && candidateRR <= aceMaxRR) {
           tpDist = candidateDist;
           effectiveTradeRR = candidateRR;
-          matchedAceTargetPrice = ev.aceTargetPrice;
-          matchedAceTargetLabel = ev.aceTargetLabel;
-          acePivotTag = ` • تارگت نقدینگی ${ev.aceTargetLabel || 'A/C/E'} (${candidateRR.toFixed(2)}R)`;
+          matchedAceTargetPrice = cand.price;
+          matchedAceTargetLabel = cand.label;
+          acePivotTag = ` • تارگت نقدینگی ${cand.label} (${candidateRR.toFixed(2)}R)`;
+          break;
         }
       }
     }

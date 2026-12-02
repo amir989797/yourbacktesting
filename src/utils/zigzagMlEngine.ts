@@ -196,6 +196,7 @@ export interface CausalZigZagEvent {
   aceTargetPrice?: number;
   aceTargetLabel?: 'A' | 'C' | 'E';
   aceTargetBarsAgo?: number;
+  aceCandidates?: { price: number; label: 'A' | 'C' | 'E'; barsAgo: number }[];
 }
 
 function calcEma(candles: CandleData[], period: number): Float64Array {
@@ -728,13 +729,13 @@ export function extractCausalZigZagEvents(
       distTo24hExtremeAtr,
     ]);
 
-    // Causal A / C / E liquidity pivot candidate within past lookback candles (default 300):
-    // - SELL: nearest bullish A, C, or E pivot (start of bullish AB/CD/EF leg) below entry price
-    // - BUY: nearest bearish A, C, or E pivot (start of bearish AB/CD/EF leg) above entry price
-    let aceTargetPrice: number | undefined;
-    let aceTargetLabel: 'A' | 'C' | 'E' | undefined;
-    let aceTargetBarsAgo: number | undefined;
-    const aceSnap = rawPivots.length > 64 ? rawPivots.slice(-64).map((p) => ({ ...p })) : rawPivots.map((p) => ({ ...p }));
+    // Causal A / C / E liquidity pivot candidates within past lookback candles (default 300):
+    // - SELL: bullish A, C, or E pivots (start of bullish AB/CD/EF legs) below entry price
+    // - BUY: bearish A, C, or E pivots (start of bearish AB/CD/EF legs) above entry price
+    // Collect ALL qualifying candidates sorted chronologically nearest-first so an out-of-range
+    // closer pivot never masks a valid A/C/E liquidity pivot inside [aceMinRR, aceMaxRR].
+    const aceCandidates: { price: number; label: 'A' | 'C' | 'E'; barsAgo: number }[] = [];
+    const aceSnap = rawPivots.length > 120 ? rawPivots.slice(-120).map((p) => ({ ...p })) : rawPivots.map((p) => ({ ...p }));
     const aceLegs = analyzeZigZagLegs(
       aceSnap,
       params.minCandlesForLongLeg,
@@ -745,7 +746,6 @@ export function extractCausalZigZagEvents(
       params.minCandlesForBlueLeg,
       params.blueLegAtrMultiplier
     );
-    let bestCandleIdx = -1;
     for (let li = 0; li < aceLegs.length; li++) {
       const leg = aceLegs[li];
       const lbl = leg.startLabel;
@@ -755,15 +755,17 @@ export function extractCausalZigZagEvents(
         const barsAgo = i - pIdx;
         if (pIdx >= 0 && barsAgo > 0 && barsAgo <= aceLookbackBars) {
           const validDir = isBuy ? (!leg.isUp && pt.value > entry) : (leg.isUp && pt.value < entry);
-          if (validDir && pIdx > bestCandleIdx) {
-            bestCandleIdx = pIdx;
-            aceTargetPrice = pt.value;
-            aceTargetLabel = lbl;
-            aceTargetBarsAgo = barsAgo;
+          if (validDir) {
+            aceCandidates.push({ price: pt.value, label: lbl, barsAgo });
           }
         }
       }
     }
+    aceCandidates.sort((a, b) => a.barsAgo - b.barsAgo);
+    const nearestAce = aceCandidates.length > 0 ? aceCandidates[0] : undefined;
+    const aceTargetPrice = nearestAce?.price;
+    const aceTargetLabel = nearestAce?.label;
+    const aceTargetBarsAgo = nearestAce?.barsAgo;
 
     events.push({
       candleIndex: i,
@@ -779,6 +781,7 @@ export function extractCausalZigZagEvents(
       aceTargetPrice,
       aceTargetLabel,
       aceTargetBarsAgo,
+      aceCandidates: aceCandidates.length > 0 ? aceCandidates : undefined,
     });
   }
 
