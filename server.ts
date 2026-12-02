@@ -30,7 +30,11 @@ import {
   type ZigZagMlModel,
   type ZigZagMlParams,
 } from './src/utils/zigzagMlEngine';
-import { PRETRAINED_XT_5M_ML_MODEL } from './src/utils/pretrainedZigZagMlModel';
+import {
+  PRETRAINED_XT_5M_ML_MODEL,
+  PRETRAINED_XT_5M_ML_MODEL_V11,
+  PRETRAINED_ML_MODELS,
+} from './src/utils/pretrainedZigZagMlModel';
 import {
   initDatabase,
   ensureDatabaseInitialized,
@@ -1289,7 +1293,11 @@ async function resolveXtPositionsWithTimeStop(options: {
     const posMlTargetRR =
       Number(tradeMlMeta?.targetRR) > 0
         ? Number(tradeMlMeta.targetRR)
-        : (Number(matchDbTrade?.risk_reward) > 0 ? Number(matchDbTrade.risk_reward) : mlTargetRR);
+        : Number(matchDbTrade?.risk_reward) > 0
+        ? Number(matchDbTrade.risk_reward)
+        : Number(matchExec?.riskReward) > 0
+        ? Number(matchExec.riskReward)
+        : mlTargetRR;
     const posMlBeTriggerR =
       tradeMlMeta && typeof tradeMlMeta.beTriggerR === 'number'
         ? tradeMlMeta.beTriggerR
@@ -1326,10 +1334,18 @@ async function resolveXtPositionsWithTimeStop(options: {
     const inferredBeLockR =
       isStopInProfit && inferredOrigSlDist > 0 ? slDistVal / inferredOrigSlDist : 0;
 
+    const isAceTargetModeActive =
+      typeof scannerCfg?.useAceLiquidityTarget === 'boolean'
+        ? scannerCfg.useAceLiquidityTarget
+        : Boolean(activeMl.useAceLiquidityTarget);
+    const aceMinBound = (activeMl.aceMinRR && activeMl.aceMinRR > 0 ? activeMl.aceMinRR : 0.8) - 0.08;
+    const aceMaxBound = (activeMl.aceMaxRR && activeMl.aceMaxRR > 0 ? activeMl.aceMaxRR : 2.2) + 0.08;
+
     const looksLikeStrategy4Normal =
       !isStopInProfit &&
       rawPosRR > 0 &&
-      Math.abs(rawPosRR - posMlTargetRR) <= 0.12 &&
+      (Math.abs(rawPosRR - posMlTargetRR) <= 0.12 ||
+        (isAceTargetModeActive && rawPosRR >= aceMinBound && rawPosRR <= aceMaxBound)) &&
       rawPosSlPct >= Math.max(2.0, posMlMinSlPct - 0.6);
 
     const looksLikeStrategy4Breakeven =
@@ -4400,8 +4416,18 @@ function isExactStoredConfigMatch(
   if (!storedCfg || storedCfg.engineVersion !== ENGINE_PARITY_VERSION) return false;
   if ((storedStrategyId || 'strategy_1_e_breakout') !== reqStrategyId) return false;
   if (reqStrategyId === 'strategy_4_ml_zigzag') {
-    const activeModelId = getActiveMlModel()?.id;
+    const activeModel = getActiveMlModel();
+    const activeModelId = activeModel?.id;
     if (!storedCfg.activeMlModelId || storedCfg.activeMlModelId !== activeModelId) return false;
+    const reqAceMode =
+      typeof baseConfig?.useAceLiquidityTarget === 'boolean'
+        ? baseConfig.useAceLiquidityTarget
+        : Boolean(activeModel?.useAceLiquidityTarget);
+    const storedAceMode =
+      typeof storedCfg.useAceLiquidityTarget === 'boolean'
+        ? storedCfg.useAceLiquidityTarget
+        : Boolean(activeModel?.useAceLiquidityTarget);
+    if (reqAceMode !== storedAceMode) return false;
   }
 
   const numEq = (a: any, b: any, tol = 0.0005) => Math.abs(Number(a) - Number(b)) < tol;
@@ -4827,6 +4853,13 @@ async function runServerBacktestCycle(params: {
       optS2RsiThreshold: s2RsiThreshold,
       minEntryPivotAtr,
       optMinEntryPivotAtr: minEntryPivotAtr,
+      useAceLiquidityTarget:
+        typeof cfg.useAceLiquidityTarget === 'boolean'
+          ? cfg.useAceLiquidityTarget
+          : undefined,
+      acePivotLookbackCandles: cfg.acePivotLookbackCandles,
+      aceMinRR: cfg.aceMinRR,
+      aceMaxRR: cfg.aceMaxRR,
       timeframe,
     };
 
@@ -5573,6 +5606,12 @@ async function runServerBacktestCycle(params: {
       ...cfg,
       engineVersion: ENGINE_PARITY_VERSION,
       activeMlModelId: strategyId === 'strategy_4_ml_zigzag' ? getActiveMlModel()?.id : undefined,
+      useAceLiquidityTarget:
+        strategyId === 'strategy_4_ml_zigzag'
+          ? (typeof cfg.useAceLiquidityTarget === 'boolean'
+              ? cfg.useAceLiquidityTarget
+              : Boolean(getActiveMlModel()?.useAceLiquidityTarget))
+          : undefined,
       exchange: effectiveExchange,
       slSlippagePercent,
       entryCommissionPercent: entryCommission,
@@ -9383,6 +9422,8 @@ interface ServerActiveSignal {
   targetRiskUsdt?: number;
   riskReward?: number;
   mlScore?: number;
+  aceTargetPrice?: number;
+  aceTargetLabel?: 'A' | 'C' | 'E';
   strategyName: string;
   discoveredAt: string;
 }
@@ -9422,6 +9463,10 @@ interface ServerLiveScannerConfig {
   minAtrPercent?: number;
   s2RsiThreshold?: number;
   minEntryPivotAtr?: number;
+  useAceLiquidityTarget?: boolean;
+  acePivotLookbackCandles?: number;
+  aceMinRR?: number;
+  aceMaxRR?: number;
   isLiveExecution?: boolean;
   userId: string;
 }
@@ -9941,6 +9986,10 @@ function getScannerPublicState() {
     minAtrPct: number;
     minStretchPct: number;
     scoreThreshold: number;
+    useAceLiquidityTarget: boolean;
+    acePivotLookbackCandles: number;
+    aceMinRR: number;
+    aceMaxRR: number;
   } | null = null;
   try {
     const mlModel = getActiveMlModel();
@@ -9964,6 +10013,10 @@ function getScannerPublicState() {
       minAtrPct: mlModel.minAtrPct,
       minStretchPct: mlModel.minStretchPct ?? (mlModel.version >= 3 ? 1.5 : mlModel.version >= 2 ? 4.0 : 0),
       scoreThreshold: mlModel.scoreThreshold,
+      useAceLiquidityTarget: Boolean(mlModel.useAceLiquidityTarget),
+      acePivotLookbackCandles: mlModel.acePivotLookbackCandles ?? 300,
+      aceMinRR: mlModel.aceMinRR ?? 0.8,
+      aceMaxRR: mlModel.aceMaxRR ?? 2.2,
     };
   } catch {}
   return {
@@ -10616,6 +10669,13 @@ async function runServerScannerCycle(forceAllTimeframes: boolean = false) {
                       cfg.minEntryPivotAtr !== undefined && cfg.minEntryPivotAtr !== null && String(cfg.minEntryPivotAtr) !== '' && !isNaN(Number(cfg.minEntryPivotAtr))
                         ? Math.max(0, Number(cfg.minEntryPivotAtr))
                         : 0,
+                    useAceLiquidityTarget:
+                      typeof cfg.useAceLiquidityTarget === 'boolean'
+                        ? cfg.useAceLiquidityTarget
+                        : undefined,
+                    acePivotLookbackCandles: cfg.acePivotLookbackCandles,
+                    aceMinRR: cfg.aceMinRR,
+                    aceMaxRR: cfg.aceMaxRR,
                   },
                   availableBalance,
                   hasExistingPosition: false,
@@ -10782,9 +10842,13 @@ async function runServerScannerCycle(forceAllTimeframes: boolean = false) {
               ? `با بالاترین امتیاز هوش مصنوعی (ML Score: ${chosen.mlScore.toFixed(4)} | نسبت حجم/ریسک: ${chosenRatio})`
               : `با کمترین نسبت حجم/ریسک (${chosenRatio})`;
 
+          const aceSignalTag = chosen.aceTargetPrice
+            ? ` [پیوت نقدینگی ${chosen.aceTargetLabel || 'A/C/E'} • R:R 1:${Number(chosen.riskReward || 0).toFixed(2)}]`
+            : (isLiveMlExec ? ` [R:R ثابت 1:${Number(chosen.riskReward || 1.6).toFixed(2)}]` : '');
+
           addServerScannerLog(
             'trade',
-            `⚡ [${currentTf}] سیگنال برگزیده ${chosen.posSide} برای ${chosen.symbol.toUpperCase()} ${selectionNote} انتخاب شد. حجم: ${chosen.contractQty} (ارزش: $${chosen.notionalUsdt} | ریسک SL: $${chosen.riskUsdt} | اهرم: ${chosen.maxLeverage}x | مارجین: $${chosen.requiredMargin}) | استاپ: ${chosen.stopLoss} | تارگت: ${chosen.takeProfit}`,
+            `⚡ [${currentTf}] سیگنال برگزیده ${chosen.posSide} برای ${chosen.symbol.toUpperCase()} ${selectionNote} انتخاب شد. حجم: ${chosen.contractQty} (ارزش: $${chosen.notionalUsdt} | ریسک SL: $${chosen.riskUsdt} | اهرم: ${chosen.maxLeverage}x | مارجین: $${chosen.requiredMargin}) | استاپ: ${chosen.stopLoss} | تارگت: ${chosen.takeProfit}${aceSignalTag}`,
             chosen.symbol,
             currentTf
           );
@@ -10875,10 +10939,18 @@ async function runServerScannerCycle(forceAllTimeframes: boolean = false) {
               }
             }
 
-            // Compute exact targetRR (e.g. 2.25) directly from actual execEntryPrice and finalStopLoss
-            const rawTakeProfit = chosen.posSide === 'LONG'
-              ? execEntryPrice + liveStopDist * targetRR
-              : execEntryPrice - liveStopDist * targetRR;
+            // Pin TP directly to structural A/C/E liquidity pivot price when matched (v11); otherwise preserve exact fixed R:R (v10 / fallback)
+            const isAcePivotTarget =
+              isLiveMlExec &&
+              typeof chosen.aceTargetPrice === 'number' &&
+              chosen.aceTargetPrice > 0 &&
+              (chosen.posSide === 'LONG' ? chosen.aceTargetPrice > execEntryPrice : chosen.aceTargetPrice < execEntryPrice);
+
+            const rawTakeProfit = isAcePivotTarget
+              ? Number(chosen.aceTargetPrice)
+              : (chosen.posSide === 'LONG'
+                  ? execEntryPrice + liveStopDist * targetRR
+                  : execEntryPrice - liveStopDist * targetRR);
 
             const finalTakeProfit = quantizeXtPrice(rawTakeProfit, symMeta);
             const tpRefPrice = isLimitOrderSignal ? execEntryPrice : livePrice;
@@ -10887,6 +10959,9 @@ async function runServerScannerCycle(forceAllTimeframes: boolean = false) {
               addServerScannerLog('warning', `⛔ رد سیگنال ${chosen.symbol.toUpperCase()} [${currentTf}]: ${isLimitOrderSignal ? 'تارگت نامعتبر نسبت به قیمت لیمیت' : 'قیمت لحظه‌ای از تارگت عبور کرده است'}.`, chosen.symbol, currentTf);
               continue;
             }
+            const effectiveOrderRR = liveStopDist > 0
+              ? Number((Math.abs(finalTakeProfit - execEntryPrice) / liveStopDist).toFixed(4))
+              : targetRR;
 
             const targetRiskUsdt = cfg.riskMode === 'fixed' && cfg.riskAmountFixed && cfg.riskAmountFixed > 0
               ? cfg.riskAmountFixed
@@ -11000,8 +11075,11 @@ async function runServerScannerCycle(forceAllTimeframes: boolean = false) {
                   timeStopCandles: activeMlAtOrder.timeStopCandles || 144,
                   beTriggerR: activeMlAtOrder.beTriggerR ?? 0,
                   beLockR: activeMlAtOrder.beLockR ?? 0,
-                  targetRR,
+                  targetRR: effectiveOrderRR,
                   minSlPct: activeMlAtOrder.minSlPct ?? 3.0,
+                  useAceLiquidityTarget: isAcePivotTarget,
+                  aceTargetLabel: isAcePivotTarget ? chosen.aceTargetLabel : undefined,
+                  aceTargetPrice: isAcePivotTarget ? finalTakeProfit : undefined,
                 }
               : null;
 
@@ -11024,7 +11102,7 @@ async function runServerScannerCycle(forceAllTimeframes: boolean = false) {
               curPrice: execEntryPrice,
               stopLoss: finalStopLoss,
               takeProfit: finalTakeProfit,
-              riskReward: targetRR,
+              riskReward: effectiveOrderRR,
               targetRiskUsdt,
               actualLossAtSL: xtSizing.actualLossAtSL,
               positionToRiskRatio: parseFloat(livePosToRisk.toFixed(2)),
@@ -11063,8 +11141,11 @@ async function runServerScannerCycle(forceAllTimeframes: boolean = false) {
                 const orderId = orderRes.result?.orderId || (typeof orderRes.result === 'string' || typeof orderRes.result === 'number' ? String(orderRes.result) : 'ثبت شد');
                 let recordedEntryPrice = execEntryPrice;
                 let recordedTakeProfit = finalTakeProfit;
+                let recordedRR = effectiveOrderRR;
 
-                // Post-fill R:R precision sync for MARKET orders (adjust TP on XT if actual fill price drifted due to spread/slippage)
+                // Post-fill precision sync for MARKET orders:
+                // - Fixed R:R (v10 / fallback): adjust TP on XT if actual fill price drifted due to spread/slippage
+                // - Structural A/C/E Liquidity Pivot (v11): keep TP pinned at exact pivot price and calibrate realized R:R for Breakeven Guardian
                 if (!isLimitOrderSignal) {
                   try {
                     await sleep(450);
@@ -11090,39 +11171,54 @@ async function runServerScannerCycle(forceAllTimeframes: boolean = false) {
                       (chosen.posSide === 'LONG' ? actualFillEntry > finalStopLoss : actualFillEntry < finalStopLoss)
                     ) {
                       const actualSlDist = Math.abs(actualFillEntry - finalStopLoss);
-                      const syncedTp = quantizeXtPrice(
-                        chosen.posSide === 'LONG'
-                          ? actualFillEntry + actualSlDist * targetRR
-                          : actualFillEntry - actualSlDist * targetRR,
-                        symMeta
-                      );
-                      const isTpValid = chosen.posSide === 'LONG' ? syncedTp > actualFillEntry : syncedTp < actualFillEntry;
-                      if (isTpValid && Math.abs(syncedTp - finalTakeProfit) > 0) {
-                        const profItems = Array.isArray(profitCheckRes?.result?.items) ? profitCheckRes.result.items : [];
-                        const activeProfit = profItems.find(
-                          (p: any) =>
-                            p.symbol === xtSymbol &&
-                            p.positionSide === chosen.posSide &&
-                            p.state !== 'PLATFORM_REVOCATION' &&
-                            p.state !== 'TRIGGERED' &&
-                            p.state !== 'CANCELED' &&
-                            p.state !== 'REVOKED'
+                      if (isAcePivotTarget) {
+                        // Keep structural A/C/E liquidity pivot TP untouched; update recorded R:R from actual fill price so Breakeven Guardian stays exact
+                        if (actualSlDist > 0) {
+                          const realizedAceRR = Number((Math.abs(recordedTakeProfit - actualFillEntry) / actualSlDist).toFixed(4));
+                          if (realizedAceRR > 0) {
+                            recordedRR = realizedAceRR;
+                            execRecord.riskReward = realizedAceRR;
+                            if (mlSnapshot) mlSnapshot.targetRR = realizedAceRR;
+                          }
+                        }
+                      } else {
+                        const syncedTp = quantizeXtPrice(
+                          chosen.posSide === 'LONG'
+                            ? actualFillEntry + actualSlDist * targetRR
+                            : actualFillEntry - actualSlDist * targetRR,
+                          symMeta
                         );
-                        if (activeProfit?.profitId) {
-                          const updRes = await requestXtApi('POST', '/future/trade/v1/entrust/update-profit-stop', 'application/json', {
-                            profitId: activeProfit.profitId,
-                            triggerProfitPrice: syncedTp,
-                            triggerStopPrice: finalStopLoss,
-                          });
-                          if (updRes && updRes.returnCode === 0) {
-                            recordedTakeProfit = syncedTp;
-                            execRecord.takeProfit = syncedTp;
-                            addServerScannerLog(
-                              'info',
-                              `🎯 همگام‌سازی دقیق تارگت ${xtSymbol.toUpperCase()} پس از لغزش مارکت: ورود واقعی ${actualFillEntry} | تارگت اصلاح‌شده ${syncedTp} (R:R دقیق 1:${targetRR})`,
-                              chosen.symbol,
-                              currentTf
-                            );
+                        const isTpValid = chosen.posSide === 'LONG' ? syncedTp > actualFillEntry : syncedTp < actualFillEntry;
+                        if (isTpValid && Math.abs(syncedTp - finalTakeProfit) > 0) {
+                          const profItems = Array.isArray(profitCheckRes?.result?.items) ? profitCheckRes.result.items : [];
+                          const activeProfit = profItems.find(
+                            (p: any) =>
+                              p.symbol === xtSymbol &&
+                              p.positionSide === chosen.posSide &&
+                              p.state !== 'PLATFORM_REVOCATION' &&
+                              p.state !== 'TRIGGERED' &&
+                              p.state !== 'CANCELED' &&
+                              p.state !== 'REVOKED'
+                          );
+                          if (activeProfit?.profitId) {
+                            const updRes = await requestXtApi('POST', '/future/trade/v1/entrust/update-profit-stop', 'application/json', {
+                              profitId: activeProfit.profitId,
+                              triggerProfitPrice: syncedTp,
+                              triggerStopPrice: finalStopLoss,
+                            });
+                            if (updRes && updRes.returnCode === 0) {
+                              recordedTakeProfit = syncedTp;
+                              recordedRR = targetRR;
+                              execRecord.takeProfit = syncedTp;
+                              execRecord.riskReward = targetRR;
+                              if (mlSnapshot) mlSnapshot.targetRR = targetRR;
+                              addServerScannerLog(
+                                'info',
+                                `🎯 همگام‌سازی دقیق تارگت ${xtSymbol.toUpperCase()} پس از لغزش مارکت: ورود واقعی ${actualFillEntry} | تارگت اصلاح‌شده ${syncedTp} (R:R دقیق 1:${targetRR})`,
+                                chosen.symbol,
+                                currentTf
+                              );
+                            }
                           }
                         }
                       }
@@ -11136,9 +11232,12 @@ async function runServerScannerCycle(forceAllTimeframes: boolean = false) {
                 const orderKindLabel = isLimitOrderSignal
                   ? `لیمیت (LIMIT در ${recordedEntryPrice} | انقضا: ${cfg.maxCandlesToEnter || 100} کندل)`
                   : `مارکت (MARKET در ${recordedEntryPrice})`;
+                const tpSourceNote = isAcePivotTarget
+                  ? ` [پیوت نقدینگی ${chosen.aceTargetLabel || 'A/C/E'}]`
+                  : (isLiveMlExec ? ' [R:R ثابت]' : '');
                 addServerScannerLog(
                   'success',
-                  `✅ سفارش زنده فیوچرز (${orderKindLabel}) در تایم‌فریم ${currentTf} با موفقیت در صرافی XT ثبت شد (Order ID: ${orderId}) | حجم: ${orderQty} قرارداد (${xtSizing.effectiveCoinQty} واحد، ارزش: $${xtSizing.nominalUsdt}) | استاپ: ${finalStopLoss} | تارگت: ${recordedTakeProfit} | نسبت R:R: 1:${targetRR}`,
+                  `✅ سفارش زنده فیوچرز (${orderKindLabel}) در تایم‌فریم ${currentTf} با موفقیت در صرافی XT ثبت شد (Order ID: ${orderId}) | حجم: ${orderQty} قرارداد (${xtSizing.effectiveCoinQty} واحد، ارزش: $${xtSizing.nominalUsdt}) | استاپ: ${finalStopLoss} | تارگت: ${recordedTakeProfit}${tpSourceNote} | نسبت R:R: 1:${Number(recordedRR).toFixed(2)}`,
                   chosen.symbol,
                   currentTf
                 );
@@ -11158,7 +11257,7 @@ async function runServerScannerCycle(forceAllTimeframes: boolean = false) {
                   status: 'ACTIVE',
                   stopLoss: finalStopLoss,
                   takeProfit: recordedTakeProfit,
-                  riskReward: targetRR,
+                  riskReward: recordedRR,
                   strategyName: cfg.strategyId,
                   payloadJson: JSON.stringify(mlSnapshot ? { ...orderPayload, _mlMeta: mlSnapshot } : orderPayload),
                   responseJson: JSON.stringify(orderRes),
@@ -11918,6 +12017,12 @@ async function hydrateActiveMlModelFromDatabase(): Promise<void> {
 
     if (!initRes.success) {
       if (localStore.activeModelId && !isLegacyPretrained(localStore.activeModelId)) {
+        const embeddedMatch = PRETRAINED_ML_MODELS.find((m) => m.id === localStore.activeModelId);
+        if (embeddedMatch) {
+          setActiveMlModel(embeddedMatch);
+          console.log(`[ML ZigZag] Hydrated active embedded model "${embeddedMatch.name}" (${embeddedMatch.id}).`);
+          return;
+        }
         const found = localStore.models.find((m) => m.id === localStore.activeModelId);
         if (found && Array.isArray(found.trees) && found.trees.length > 0) {
           setActiveMlModel(found);
@@ -11932,25 +12037,27 @@ async function hydrateActiveMlModelFromDatabase(): Promise<void> {
       `SELECT id, is_active, model_json FROM ml_zigzag_models ORDER BY is_active DESC, created_at DESC LIMIT 30`
     );
 
-    // Always ensure the latest embedded champion model exists and is up-to-date in PostgreSQL
-    await pool.query(
-      `INSERT INTO ml_zigzag_models (id, name, exchange, timeframe, dataset_id, is_active, model_json, metrics_json, created_at, updated_at)
-       VALUES ($1, $2, $3, $4, $5, FALSE, $6, $7, NOW(), NOW())
-       ON CONFLICT (id) DO UPDATE SET
-         name = EXCLUDED.name,
-         model_json = EXCLUDED.model_json,
-         metrics_json = EXCLUDED.metrics_json,
-         updated_at = NOW()`,
-      [
-        PRETRAINED_XT_5M_ML_MODEL.id,
-        PRETRAINED_XT_5M_ML_MODEL.name,
-        PRETRAINED_XT_5M_ML_MODEL.exchange,
-        PRETRAINED_XT_5M_ML_MODEL.timeframe,
-        PRETRAINED_XT_5M_ML_MODEL.datasetId,
-        JSON.stringify(PRETRAINED_XT_5M_ML_MODEL),
-        JSON.stringify(PRETRAINED_XT_5M_ML_MODEL.metrics),
-      ]
-    );
+    // Always ensure both embedded champion models (v10 and v11) exist and are up-to-date in PostgreSQL
+    for (const embeddedModel of PRETRAINED_ML_MODELS) {
+      await pool.query(
+        `INSERT INTO ml_zigzag_models (id, name, exchange, timeframe, dataset_id, is_active, model_json, metrics_json, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, FALSE, $6, $7, NOW(), NOW())
+         ON CONFLICT (id) DO UPDATE SET
+           name = EXCLUDED.name,
+           model_json = EXCLUDED.model_json,
+           metrics_json = EXCLUDED.metrics_json,
+           updated_at = NOW()`,
+        [
+          embeddedModel.id,
+          embeddedModel.name,
+          embeddedModel.exchange,
+          embeddedModel.timeframe,
+          embeddedModel.datasetId,
+          JSON.stringify(embeddedModel),
+          JSON.stringify(embeddedModel.metrics),
+        ]
+      );
+    }
 
     const activeRow = existing.rows.find((r: any) => r.is_active) || existing.rows[0];
     const shouldPromoteDefault =
@@ -11964,6 +12071,14 @@ async function hydrateActiveMlModelFromDatabase(): Promise<void> {
       await pool.query(`UPDATE ml_zigzag_models SET is_active = TRUE, updated_at = NOW() WHERE id = $1`, [PRETRAINED_XT_5M_ML_MODEL.id]);
       setActiveMlModel(PRETRAINED_XT_5M_ML_MODEL);
       console.log(`[ML ZigZag] Activated embedded v${PRETRAINED_XT_5M_ML_MODEL.version} XT.COM 5m GBDT model (${PRETRAINED_XT_5M_ML_MODEL.id}).`);
+      return;
+    }
+
+    if (activeRow?.id === PRETRAINED_XT_5M_ML_MODEL_V11.id) {
+      await pool.query(`UPDATE ml_zigzag_models SET is_active = FALSE WHERE id <> $1`, [PRETRAINED_XT_5M_ML_MODEL_V11.id]);
+      await pool.query(`UPDATE ml_zigzag_models SET is_active = TRUE, updated_at = NOW() WHERE id = $1`, [PRETRAINED_XT_5M_ML_MODEL_V11.id]);
+      setActiveMlModel(PRETRAINED_XT_5M_ML_MODEL_V11);
+      console.log(`[ML ZigZag] Activated embedded v${PRETRAINED_XT_5M_ML_MODEL_V11.version} XT.COM 5m GBDT model (${PRETRAINED_XT_5M_ML_MODEL_V11.id}).`);
       return;
     }
 
@@ -11992,19 +12107,25 @@ app.get('/api/ml/active-model', async (_req, res) => {
       const initRes = await ensureDatabaseInitialized();
       if (initRes.success) {
         const mRes = await pool.query(
-          `SELECT id, name, exchange, timeframe, dataset_id, is_active, metrics_json, created_at
+          `SELECT id, name, exchange, timeframe, dataset_id, is_active, model_json, metrics_json, created_at
            FROM ml_zigzag_models
            ORDER BY is_active DESC, created_at DESC
            LIMIT 30`
         );
         for (const r of mRes.rows) {
+          let useAce = false;
+          try {
+            const parsedM = r.model_json ? (typeof r.model_json === 'string' ? JSON.parse(r.model_json) : r.model_json) : null;
+            useAce = Boolean(parsedM?.useAceLiquidityTarget);
+          } catch {}
           savedMap.set(r.id, {
             id: r.id,
             name: r.name,
             exchange: r.exchange || 'xt',
             timeframe: r.timeframe || '5m',
             datasetId: r.dataset_id || '',
-            isActive: r.id === activeModel.id || Boolean(r.is_active),
+            isActive: r.id === activeModel.id,
+            useAceLiquidityTarget: useAce,
             metrics: r.metrics_json ? (typeof r.metrics_json === 'string' ? JSON.parse(r.metrics_json) : r.metrics_json) : null,
             createdAt: r.created_at,
           });
@@ -12032,7 +12153,7 @@ app.get('/api/ml/active-model', async (_req, res) => {
       console.warn('[ML API] DB list warning:', dbErr?.message);
     }
 
-    // Merge local saved ML models + embedded pretrained model
+    // Merge local saved ML models + embedded pretrained models (v10 and v11)
     const localModelsStore = readLocalMlModelsStore();
     for (const lm of localModelsStore.models) {
       if (!savedMap.has(lm.id)) {
@@ -12043,21 +12164,23 @@ app.get('/api/ml/active-model', async (_req, res) => {
           timeframe: lm.timeframe || '5m',
           datasetId: lm.datasetId || '',
           isActive: lm.id === activeModel.id,
+          useAceLiquidityTarget: Boolean(lm.useAceLiquidityTarget),
           metrics: lm.metrics || null,
           createdAt: lm.createdAt,
         });
       }
     }
-    if (!savedMap.has(PRETRAINED_XT_5M_ML_MODEL.id)) {
-      savedMap.set(PRETRAINED_XT_5M_ML_MODEL.id, {
-        id: PRETRAINED_XT_5M_ML_MODEL.id,
-        name: PRETRAINED_XT_5M_ML_MODEL.name,
-        exchange: PRETRAINED_XT_5M_ML_MODEL.exchange,
-        timeframe: PRETRAINED_XT_5M_ML_MODEL.timeframe,
-        datasetId: PRETRAINED_XT_5M_ML_MODEL.datasetId,
-        isActive: activeModel.id === PRETRAINED_XT_5M_ML_MODEL.id,
-        metrics: PRETRAINED_XT_5M_ML_MODEL.metrics,
-        createdAt: PRETRAINED_XT_5M_ML_MODEL.createdAt,
+    for (const embeddedModel of PRETRAINED_ML_MODELS) {
+      savedMap.set(embeddedModel.id, {
+        id: embeddedModel.id,
+        name: embeddedModel.name,
+        exchange: embeddedModel.exchange,
+        timeframe: embeddedModel.timeframe,
+        datasetId: embeddedModel.datasetId,
+        isActive: activeModel.id === embeddedModel.id,
+        useAceLiquidityTarget: Boolean(embeddedModel.useAceLiquidityTarget),
+        metrics: embeddedModel.metrics,
+        createdAt: embeddedModel.createdAt,
       });
     }
 
@@ -12157,8 +12280,9 @@ app.post('/api/ml/activate-model', async (req, res) => {
 
     const initRes = await ensureDatabaseInitialized();
 
-    if (modelId === PRETRAINED_XT_5M_ML_MODEL.id) {
-      upsertLocalMlModel(PRETRAINED_XT_5M_ML_MODEL, true);
+    const matchedEmbedded = PRETRAINED_ML_MODELS.find((m) => m.id === modelId);
+    if (matchedEmbedded) {
+      upsertLocalMlModel(matchedEmbedded, true);
       if (initRes.success) {
         try {
           await pool.query(`UPDATE ml_zigzag_models SET is_active = FALSE`);
@@ -12167,25 +12291,30 @@ app.post('/api/ml/activate-model', async (req, res) => {
              VALUES ($1, $2, $3, $4, $5, TRUE, $6, $7, NOW(), NOW())
              ON CONFLICT (id) DO UPDATE SET is_active = TRUE, updated_at = NOW()`,
             [
-              PRETRAINED_XT_5M_ML_MODEL.id,
-              PRETRAINED_XT_5M_ML_MODEL.name,
-              PRETRAINED_XT_5M_ML_MODEL.exchange,
-              PRETRAINED_XT_5M_ML_MODEL.timeframe,
-              PRETRAINED_XT_5M_ML_MODEL.datasetId,
-              JSON.stringify(PRETRAINED_XT_5M_ML_MODEL),
-              JSON.stringify(PRETRAINED_XT_5M_ML_MODEL.metrics),
+              matchedEmbedded.id,
+              matchedEmbedded.name,
+              matchedEmbedded.exchange,
+              matchedEmbedded.timeframe,
+              matchedEmbedded.datasetId,
+              JSON.stringify(matchedEmbedded),
+              JSON.stringify(matchedEmbedded.metrics),
             ]
           );
         } catch {}
       }
-      setActiveMlModel(PRETRAINED_XT_5M_ML_MODEL);
+      setActiveMlModel(matchedEmbedded);
+      serverScannerState.config.useAceLiquidityTarget = Boolean(matchedEmbedded.useAceLiquidityTarget);
+      serverScannerState.config.acePivotLookbackCandles = matchedEmbedded.acePivotLookbackCandles ?? 300;
+      serverScannerState.config.aceMinRR = matchedEmbedded.aceMinRR ?? 0.8;
+      serverScannerState.config.aceMaxRR = matchedEmbedded.aceMaxRR ?? 2.2;
+      saveLiveConfigToDisk();
       if (serverScannerState.config.strategyId === 'strategy_4_ml_zigzag') {
         addServerScannerLog(
           'info',
-          `🧠 مدل فعال استراتژی ۴ در ترید زنده بروزرسانی شد: ${PRETRAINED_XT_5M_ML_MODEL.name} (v${PRETRAINED_XT_5M_ML_MODEL.version} • ${PRETRAINED_XT_5M_ML_MODEL.timeframe})`
+          `🧠 مدل فعال استراتژی ۴ در ترید زنده بروزرسانی شد: ${matchedEmbedded.name} (v${matchedEmbedded.version} • ${matchedEmbedded.timeframe} • ${matchedEmbedded.useAceLiquidityTarget ? 'تارگت پیوت نقدینگی A/C/E' : 'تارگت ثابت R:R'})`
         );
       }
-      return res.json({ success: true, activeModel: PRETRAINED_XT_5M_ML_MODEL });
+      return res.json({ success: true, activeModel: matchedEmbedded });
     }
 
     let parsed: ZigZagMlModel | null = null;
@@ -12213,10 +12342,15 @@ app.post('/api/ml/activate-model', async (req, res) => {
 
     upsertLocalMlModel(parsed, true);
     setActiveMlModel(parsed);
+    serverScannerState.config.useAceLiquidityTarget = Boolean(parsed.useAceLiquidityTarget);
+    serverScannerState.config.acePivotLookbackCandles = parsed.acePivotLookbackCandles ?? 300;
+    serverScannerState.config.aceMinRR = parsed.aceMinRR ?? 0.8;
+    serverScannerState.config.aceMaxRR = parsed.aceMaxRR ?? 2.2;
+    saveLiveConfigToDisk();
     if (serverScannerState.config.strategyId === 'strategy_4_ml_zigzag') {
       addServerScannerLog(
         'info',
-        `🧠 مدل فعال استراتژی ۴ در ترید زنده بروزرسانی شد: ${parsed.name} (v${parsed.version} • ${parsed.timeframe || '5m'})`
+        `🧠 مدل فعال استراتژی ۴ در ترید زنده بروزرسانی شد: ${parsed.name} (v${parsed.version} • ${parsed.timeframe || '5m'} • ${parsed.useAceLiquidityTarget ? 'تارگت پیوت نقدینگی A/C/E' : 'تارگت ثابت R:R'})`
       );
     }
     res.json({ success: true, activeModel: parsed });
@@ -12228,8 +12362,8 @@ app.post('/api/ml/activate-model', async (req, res) => {
 app.post('/api/ml/delete-model', async (req, res) => {
   try {
     const { modelId } = req.body || {};
-    if (!modelId || modelId === PRETRAINED_XT_5M_ML_MODEL.id) {
-      return res.status(400).json({ success: false, error: 'مدل پیش‌فرض سیستم قابل حذف نیست.' });
+    if (!modelId || PRETRAINED_ML_MODELS.some((m) => m.id === modelId)) {
+      return res.status(400).json({ success: false, error: 'مدل‌های استاندارد سیستم (v10 و v11) قابل حذف نیستند.' });
     }
     const active = getActiveMlModel();
     const store = readLocalMlModelsStore();
@@ -12299,6 +12433,10 @@ app.post('/api/ml/train-start', async (req, res) => {
       ? body.objective
       : 'expected_r';
   const sideFilter = 'BOTH' as const;
+  const useAceLiquidityTarget = Boolean(body.useAceLiquidityTarget);
+  const acePivotLookbackCandles = Math.max(20, Math.min(1000, Number(body.acePivotLookbackCandles ?? 300)));
+  const aceMinRR = Math.max(0.4, Math.min(5.0, Number(body.aceMinRR ?? 0.8)));
+  const aceMaxRR = Math.max(aceMinRR + 0.1, Math.min(10.0, Number(body.aceMaxRR ?? 2.2)));
   const activateAfterTrain = body.activateAfterTrain !== false;
 
   mlTrainingState.isRunning = true;
@@ -12313,7 +12451,9 @@ app.post('/api/ml/train-start', async (req, res) => {
   mlTrainingState.error = null;
   mlTrainingState.logs = [];
   mlTrainingState.lastTrainedModelId = null;
-  pushMlLog(`شروع آموزش مدل «${modelName}» روی دیتاست ${datasetId} (SL=max(${minSlPct}%, ${slAtrMult}A), R:R=${targetRR.toFixed(1)}, Stretch≥${minStretchPct}%, Top ${topPercent}%)`);
+  pushMlLog(
+    `شروع آموزش مدل «${modelName}» روی دیتاست ${datasetId} (SL=max(${minSlPct}%, ${slAtrMult}A), R:R=${targetRR.toFixed(1)}${useAceLiquidityTarget ? ` + تارگت نقدینگی A/C/E [${aceMinRR}R..${aceMaxRR}R / ${acePivotLookbackCandles} کندل]` : ''}, Stretch≥${minStretchPct}%, Top ${topPercent}%)`
+  );
 
   res.json({ success: true, message: 'آموزش مدل در پس‌زمینه آغاز شد.' });
 
@@ -12416,11 +12556,32 @@ app.post('/api/ml/train-start', async (req, res) => {
 
           // Adaptive tail exclusion ensures 1-month 1h/4h datasets never zero out events while preventing label truncation on 5m
           const excludeTail = Math.min(Math.floor(candles.length * 0.18), Math.min(225, timeStopCandles + 5));
-          const evs = extractCausalZigZagEvents(candles, zigzagParams, minAtrPct, undefined, excludeTail, minStretchPct, timeframe);
+          const evs = extractCausalZigZagEvents(
+            candles,
+            zigzagParams,
+            minAtrPct,
+            undefined,
+            excludeTail,
+            minStretchPct,
+            timeframe,
+            acePivotLookbackCandles
+          );
           for (const ev of evs) {
             const side: 1 | -1 = ev.side === 'BUY' ? 1 : -1;
             const slDist = Math.max(ev.close * (minSlPct / 100), slAtrMult * ev.atr);
-            const tpDist = slDist * targetRR;
+            let tpDist = slDist * targetRR;
+            if (
+              useAceLiquidityTarget &&
+              ev.aceTargetPrice !== undefined &&
+              ev.aceTargetPrice > 0 &&
+              (ev.aceTargetBarsAgo === undefined || ev.aceTargetBarsAgo <= acePivotLookbackCandles)
+            ) {
+              const candDist = ev.side === 'BUY' ? ev.aceTargetPrice - ev.close : ev.close - ev.aceTargetPrice;
+              const candRR = slDist > 0 ? candDist / slDist : 0;
+              if (candDist > 0 && candRR >= aceMinRR && candRR <= aceMaxRR) {
+                tpDist = candDist;
+              }
+            }
             const sim = simulateCausalOutcome(
               candles,
               ev.candleIndex,
@@ -12594,6 +12755,10 @@ app.post('/api/ml/train-start', async (req, res) => {
         topPercent,
         objective,
         sideFilter,
+        useAceLiquidityTarget,
+        acePivotLookbackCandles,
+        aceMinRR,
+        aceMaxRR,
       });
       samples.length = 0;
 
@@ -12636,10 +12801,15 @@ app.post('/api/ml/train-start', async (req, res) => {
 
       if (activateAfterTrain) {
         setActiveMlModel(trained);
+        serverScannerState.config.useAceLiquidityTarget = Boolean(trained.useAceLiquidityTarget);
+        serverScannerState.config.acePivotLookbackCandles = trained.acePivotLookbackCandles ?? 300;
+        serverScannerState.config.aceMinRR = trained.aceMinRR ?? 0.8;
+        serverScannerState.config.aceMaxRR = trained.aceMaxRR ?? 2.2;
+        saveLiveConfigToDisk();
         if (serverScannerState.config.strategyId === 'strategy_4_ml_zigzag') {
           addServerScannerLog(
             'info',
-            `🧠 مدل جدید استراتژی ۴ پس از آموزش فعال شد: ${trained.name} (v${trained.version} • ${trained.timeframe || '5m'})`
+            `🧠 مدل جدید استراتژی ۴ پس از آموزش فعال شد: ${trained.name} (v${trained.version} • ${trained.timeframe || '5m'} • ${trained.useAceLiquidityTarget ? 'تارگت پیوت نقدینگی A/C/E' : 'تارگت ثابت R:R'})`
           );
         }
       }

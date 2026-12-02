@@ -4264,4 +4264,28 @@ export const PRETRAINED_XT_5M_ML_MODEL: ZigZagMlModel = {
   "isDefault": true
 };
 
+// Verified v11 Bidirectional Champion Model with A/C/E Liquidity Pivot Target Optimization:
+// - Identical causal 59-feature GBDT v10 ensemble weights & anti-sweep SL=max(4.5%, 5.5*ATR), BE +0.45R -> +0.15R, Time-Stop 168 candles
+// - Adds Dynamic A/C/E Liquidity Pivot Target (`useAceLiquidityTarget: true`, lookback 300 candles, bounded 0.80R..2.20R, fallback R:R 1:1.60):
+//   * SELL: targets nearest bullish A, C, or E pivot in past 300 candles when within 0.80R..2.20R, otherwise 1.60R
+//   * BUY: targets nearest bearish A, C, or E pivot in past 300 candles when within 0.80R..2.20R, otherwise 1.60R
+export const PRETRAINED_XT_5M_ML_MODEL_V11: ZigZagMlModel = {
+  ...PRETRAINED_XT_5M_ML_MODEL,
+  id: 'pretrained_xt_5m_zigzag_gbdt_v11',
+  name: 'XT.COM 5m ZigZag ML v11 دوجهته (تارگت هوشمند نقدینگی A/C/E)',
+  version: 11,
+  createdAt: '2026-12-02T09:30:00.000Z',
+  useAceLiquidityTarget: true,
+  acePivotLookbackCandles: 300,
+  aceMinRR: 0.8,
+  aceMaxRR: 2.2,
+  isDefault: false,
+};
+
+export const PRETRAINED_ML_MODELS: ZigZagMlModel[] = [
+  PRETRAINED_XT_5M_ML_MODEL,
+  PRETRAINED_XT_5M_ML_MODEL_V11,
+];
+
 registerDefaultMlModelFactory(() => PRETRAINED_XT_5M_ML_MODEL);
+

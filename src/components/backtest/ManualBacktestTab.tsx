@@ -43,6 +43,8 @@ import {
 } from 'lucide-react';
 import { Timeframe, ZigZagSettings } from '../../types/crypto';
 import { BacktestResultItem, GLOBAL_CANDLE_CACHE } from './types';
+import { getActiveMlModel, setActiveMlModel } from '../../utils/zigzagMlEngine';
+import { PRETRAINED_XT_5M_ML_MODEL, PRETRAINED_XT_5M_ML_MODEL_V11 } from '../../utils/pretrainedZigZagMlModel';
 
 export interface ManualBacktestTabProps {
   selectedStrategyId: 'strategy_1_e_breakout' | 'strategy_2_next_pivot' | 'strategy_3_ab_midpoint' | 'strategy_4_ml_zigzag';
@@ -308,6 +310,28 @@ export const ManualBacktestTab: React.FC<ManualBacktestTabProps> = ({
   onSelectPairAndClose,
 }) => {
   const [isSkippedModalOpen, setIsSkippedModalOpen] = useState<boolean>(false);
+  const [activeMlId, setActiveMlId] = useState<string>(() => getActiveMlModel()?.id || PRETRAINED_XT_5M_ML_MODEL.id);
+  const [isSwitchingMl, setIsSwitchingMl] = useState<boolean>(false);
+
+  const handleSwitchMlVersion = async (targetModel: typeof PRETRAINED_XT_5M_ML_MODEL) => {
+    if (isSwitchingMl || isScanning) return;
+    setIsSwitchingMl(true);
+    try {
+      setActiveMlModel(targetModel);
+      setActiveMlId(targetModel.id);
+      await fetch('/api/ml/activate-model', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ modelId: targetModel.id }),
+      });
+      try {
+        window.dispatchEvent(new CustomEvent('ml-active-model-updated', { detail: targetModel }));
+      } catch {}
+    } catch {
+    } finally {
+      setIsSwitchingMl(false);
+    }
+  };
 
   return (
           <div className="flex-1 flex flex-col overflow-y-auto p-4 space-y-3.5">
@@ -328,8 +352,37 @@ export const ManualBacktestTab: React.FC<ManualBacktestTabProps> = ({
                     <option value="strategy_4_ml_zigzag">استراتژی ۴: مدل یادگیری ماشین ZigZag ML (۴ لگ + هارمونیک + حجم — XT 5m)</option>
                   </select>
                   {selectedStrategyId === 'strategy_4_ml_zigzag' && (
-                    <div className="mt-1.5 px-2 py-1 rounded bg-emerald-950/40 border border-emerald-500/30 text-[10px] text-emerald-300 leading-relaxed">
-                      تنظیمات زیگزاگ، حدضرر/تارگت (R:R)، خروج زمانی و فیلتر ATR/کشیدگی مستقیماً از مدل ML فعال خوانده می‌شوند؛ فقط سرمایه/ریسک، کارمزد/اسلیپیج، سقف حجم، تک‌پوزیشن و لیست ارزها از تنظیمات دستی اعمال می‌شوند.
+                    <div className="mt-1.5 px-2 py-1.5 rounded bg-emerald-950/40 border border-emerald-500/30 text-[10px] text-emerald-300 leading-relaxed space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-bold text-amber-300">شیوه تارگت مدل:</span>
+                        <button
+                          type="button"
+                          disabled={isScanning || isSwitchingMl}
+                          onClick={() => handleSwitchMlVersion(PRETRAINED_XT_5M_ML_MODEL)}
+                          className={`px-2 py-0.5 rounded font-bold border cursor-pointer transition-colors ${
+                            !getActiveMlModel()?.useAceLiquidityTarget && activeMlId === PRETRAINED_XT_5M_ML_MODEL.id
+                              ? 'bg-emerald-500/30 border-emerald-400 text-emerald-100'
+                              : 'bg-[#131a26] border-slate-700 text-slate-300 hover:border-slate-500'
+                          }`}
+                        >
+                          v10 (تارگت ثابت 1.60R)
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isScanning || isSwitchingMl}
+                          onClick={() => handleSwitchMlVersion(PRETRAINED_XT_5M_ML_MODEL_V11)}
+                          className={`px-2 py-0.5 rounded font-bold border cursor-pointer transition-colors ${
+                            Boolean(getActiveMlModel()?.useAceLiquidityTarget) || activeMlId === PRETRAINED_XT_5M_ML_MODEL_V11.id
+                              ? 'bg-amber-500/30 border-amber-400 text-amber-100'
+                              : 'bg-[#131a26] border-slate-700 text-slate-300 hover:border-slate-500'
+                          }`}
+                        >
+                          v11 (تارگت هوشمند نقدینگی A/C/E)
+                        </button>
+                      </div>
+                      <div>
+                        تنظیمات زیگزاگ، حدضرر/تارگت، خروج زمانی و فیلتر ATR/کشیدگی مستقیماً از مدل ML فعال خوانده می‌شوند ({getActiveMlModel()?.useAceLiquidityTarget ? 'نسخه v11: تارگت نزدیک‌ترین پیوت نقدینگی A/C/E در ۳۰۰ کندل با بازه ۰.۸R تا ۲.۲R' : 'نسخه v10: تارگت ثابت 1:1.60'}).
+                      </div>
                     </div>
                   )}
                 </div>

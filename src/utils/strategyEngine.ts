@@ -1934,6 +1934,16 @@ export function runStrategy4MlBacktest(
   const minSlPct = baseMinSlPct * tfThresholdScale;
   const tpMult = model.tpAtrMult > 0 ? model.tpAtrMult : 6.75;
   const targetRR = model.targetRR && model.targetRR > 0 ? model.targetRR : tpMult / slMult;
+  const useAceLiquidityTarget =
+    typeof config.useAceLiquidityTarget === 'boolean'
+      ? config.useAceLiquidityTarget
+      : Boolean(model.useAceLiquidityTarget);
+  const aceLookbackCandles = Math.max(
+    20,
+    Number(config.acePivotLookbackCandles ?? model.acePivotLookbackCandles ?? 300) || 300
+  );
+  const aceMinRR = Math.max(0.1, Number(config.aceMinRR ?? model.aceMinRR ?? 0.8) || 0.8);
+  const aceMaxRR = Math.max(aceMinRR, Number(config.aceMaxRR ?? model.aceMaxRR ?? 2.2) || 2.2);
   const beTriggerR = model.beTriggerR && model.beTriggerR > 0 ? model.beTriggerR : 0;
   const beLockR = model.beLockR ?? 0;
 
@@ -1961,7 +1971,32 @@ export function runStrategy4MlBacktest(
     const cycleType: 'bullish' | 'bearish' = direction === 'BUY' ? 'bullish' : 'bearish';
     const entryPrice = ev.close;
     const slDist = Math.max(entryPrice * (minSlPct / 100), slMult * ev.atr);
-    const tpDist = slDist * targetRR;
+    let tpDist = slDist * targetRR;
+    let effectiveTradeRR = targetRR;
+    let acePivotTag = '';
+    let matchedAceTargetPrice: number | undefined;
+    let matchedAceTargetLabel: 'A' | 'C' | 'E' | undefined;
+
+    if (
+      useAceLiquidityTarget &&
+      ev.aceTargetPrice &&
+      ev.aceTargetPrice > 0 &&
+      (ev.aceTargetBarsAgo ?? 999999) <= aceLookbackCandles
+    ) {
+      const isRightSide = direction === 'BUY' ? ev.aceTargetPrice > entryPrice : ev.aceTargetPrice < entryPrice;
+      if (isRightSide && slDist > 0) {
+        const candidateDist = Math.abs(ev.aceTargetPrice - entryPrice);
+        const candidateRR = candidateDist / slDist;
+        if (candidateRR >= aceMinRR && candidateRR <= aceMaxRR) {
+          tpDist = candidateDist;
+          effectiveTradeRR = candidateRR;
+          matchedAceTargetPrice = ev.aceTargetPrice;
+          matchedAceTargetLabel = ev.aceTargetLabel;
+          acePivotTag = ` • تارگت نقدینگی ${ev.aceTargetLabel || 'A/C/E'} (${candidateRR.toFixed(2)}R)`;
+        }
+      }
+    }
+
     if (!(entryPrice > 0) || !(slDist > 0) || !(tpDist > 0)) continue;
 
     const stopLoss = direction === 'BUY' ? entryPrice - slDist : entryPrice + slDist;
@@ -2021,7 +2056,8 @@ export function runStrategy4MlBacktest(
     let exitPrice: number | undefined = undefined;
     let exitTime: number | undefined = undefined;
     let exitCandleIdx: number | undefined = undefined;
-    let reason = `ML Score ${score.toFixed(3)} • ${ev.patternLabelFa}`;
+    const patternNote = `${ev.patternLabelFa}${acePivotTag}`;
+    let reason = `ML Score ${score.toFixed(3)} • ${patternNote}`;
     let currentStopLoss = stopLoss;
     let beMoved = false;
 
@@ -2036,8 +2072,8 @@ export function runStrategy4MlBacktest(
           const netSl = grossSl - (entryFee + positionSize * exitPrice * exitFeeRate);
           status = beMoved && netSl > 0 ? 'WIN' : 'LOSS';
           reason = beMoved
-            ? `Breakeven Protect (${ev.patternLabelFa})`
-            : `Stop Loss (${ev.patternLabelFa})`;
+            ? `Breakeven Protect (${patternNote})`
+            : `Stop Loss (${patternNote})`;
           break;
         }
         if (c.high >= takeProfit) {
@@ -2045,7 +2081,7 @@ export function runStrategy4MlBacktest(
           exitPrice = takeProfit;
           exitTime = c.time;
           exitCandleIdx = k;
-          reason = `Take Profit (${ev.patternLabelFa})`;
+          reason = `Take Profit (${patternNote})`;
           break;
         }
         if (beTriggerR > 0 && !beMoved && c.high >= entryPrice + slDist * beTriggerR) {
@@ -2061,8 +2097,8 @@ export function runStrategy4MlBacktest(
           const netSl = grossSl - (entryFee + positionSize * exitPrice * exitFeeRate);
           status = beMoved && netSl > 0 ? 'WIN' : 'LOSS';
           reason = beMoved
-            ? `Breakeven Protect (${ev.patternLabelFa})`
-            : `Stop Loss (${ev.patternLabelFa})`;
+            ? `Breakeven Protect (${patternNote})`
+            : `Stop Loss (${patternNote})`;
           break;
         }
         if (c.low <= takeProfit) {
@@ -2070,7 +2106,7 @@ export function runStrategy4MlBacktest(
           exitPrice = takeProfit;
           exitTime = c.time;
           exitCandleIdx = k;
-          reason = `Take Profit (${ev.patternLabelFa})`;
+          reason = `Take Profit (${patternNote})`;
           break;
         }
         if (beTriggerR > 0 && !beMoved && c.low <= entryPrice - slDist * beTriggerR) {
@@ -2112,7 +2148,7 @@ export function runStrategy4MlBacktest(
     trades.push({
       id: `trade-s4-ml-${trades.length + 1}-${entryCandleIdx}`,
       strategyId: 'strategy_4_ml_zigzag',
-      strategyName: `استراتژی ۴ (ML ZigZag - ${ev.patternLabelFa})`,
+      strategyName: `استراتژی ۴ (ML ZigZag - ${patternNote})`,
       cycleIndex: trades.length + 1,
       attemptNumber: 1,
       direction,
@@ -2131,7 +2167,7 @@ export function runStrategy4MlBacktest(
       positionSize,
       positionValue: parseFloat(positionValue.toFixed(4)),
       positionToRiskRatio: posToRiskRatio,
-      riskReward: parseFloat(targetRR.toFixed(2)),
+      riskReward: parseFloat(effectiveTradeRR.toFixed(2)),
       timeF: ev.pivotTime,
       candleIdxF: entryCandleIdx,
       entryTime: ev.time,
@@ -2160,6 +2196,8 @@ export function runStrategy4MlBacktest(
       score: Number(score.toFixed(6)),
       confidence: Number(score.toFixed(6)),
       reason,
+      aceTargetPrice: matchedAceTargetPrice,
+      aceTargetLabel: matchedAceTargetLabel,
     });
 
     if (!config.disableCapitalCompounding) {

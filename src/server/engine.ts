@@ -64,6 +64,10 @@ export interface ServerStrategyConfig {
   minAtrPercent?: number;
   s2RsiThreshold?: number;
   minEntryPivotAtr?: number;
+  useAceLiquidityTarget?: boolean;
+  acePivotLookbackCandles?: number;
+  aceMinRR?: number;
+  aceMaxRR?: number;
 }
 
 export interface CandidateSignal {
@@ -93,6 +97,8 @@ export interface CandidateSignal {
   strategyName: string;
   timeframe?: string;
   mlScore?: number;
+  aceTargetPrice?: number;
+  aceTargetLabel?: 'A' | 'C' | 'E';
   discoveredAt: string;
 }
 
@@ -266,6 +272,10 @@ export function evaluateSymbolForLiveSignal(params: {
       config.minEntryPivotAtr !== undefined && config.minEntryPivotAtr !== null && String(config.minEntryPivotAtr) !== '' && !isNaN(Number(config.minEntryPivotAtr))
         ? Math.max(0, Number(config.minEntryPivotAtr))
         : 0,
+    useAceLiquidityTarget: config.useAceLiquidityTarget,
+    acePivotLookbackCandles: config.acePivotLookbackCandles,
+    aceMinRR: config.aceMinRR,
+    aceMaxRR: config.aceMaxRR,
     disableCapitalCompounding: true,
     symbol,
     timeframe: config.timeframe,
@@ -380,11 +390,20 @@ export function evaluateSymbolForLiveSignal(params: {
     }
   }
 
-  // Always preserve exact configured R:R (e.g. 2.25) from actual entry (curPrice) to stopLoss
-  // (Chase Guard above already prevents entering if price stretched >25% SL or >=35% toward signalTakeProfit)
-  const takeProfit = posSide === 'LONG'
-    ? curPrice + stopDistance * targetRR
-    : curPrice - stopDistance * targetRR;
+  // Preserve exact structural A/C/E liquidity pivot target price when matched; otherwise preserve configured R:R
+  const hasAceTarget =
+    config.strategyId === 'strategy_4_ml_zigzag' &&
+    typeof lastTrade.aceTargetPrice === 'number' &&
+    lastTrade.aceTargetPrice > 0 &&
+    (posSide === 'LONG' ? lastTrade.aceTargetPrice > curPrice : lastTrade.aceTargetPrice < curPrice);
+  const takeProfit = hasAceTarget
+    ? Number(lastTrade.aceTargetPrice)
+    : (posSide === 'LONG'
+        ? curPrice + stopDistance * targetRR
+        : curPrice - stopDistance * targetRR);
+  const effectiveRR = stopDistance > 0
+    ? Number((Math.abs(takeProfit - curPrice) / stopDistance).toFixed(4))
+    : targetRR;
 
   if (posSide === 'LONG' ? takeProfit <= curPrice : takeProfit >= curPrice) {
     onReject?.('sl_breach', `${symbol}: invalid TP`);
@@ -458,7 +477,7 @@ export function evaluateSymbolForLiveSignal(params: {
     signalStopDist,
     entryCandleTime: candles[lastTrade.entryCandleIdx]?.time,
     feeToRiskRatio: parseFloat(feeToRiskRatio.toFixed(4)),
-    riskReward: targetRR,
+    riskReward: effectiveRR,
     contractQty,
     stepSize: sizing.stepSize,
     qtyPrecision: sizing.qtyPrecision,
@@ -477,6 +496,8 @@ export function evaluateSymbolForLiveSignal(params: {
         ? 'استراتژی ۲ (Next-Pivot)'
         : 'استراتژی ۱ (E-Breakout)',
     mlScore: typeof lastTrade.score === 'number' ? lastTrade.score : undefined,
+    aceTargetPrice: hasAceTarget ? Number(lastTrade.aceTargetPrice) : undefined,
+    aceTargetLabel: hasAceTarget ? lastTrade.aceTargetLabel : undefined,
     discoveredAt: new Date().toISOString(),
   };
 }

@@ -55,6 +55,10 @@ export interface StrategyParams {
   optMinEntryPivotAtr?: number;
   disableCapitalCompounding?: boolean; // در ارزیابی لایو، تغییر سرمایه شبیه‌سازی‌شده گذشته روی بالانس لحظه‌ای فعلی اثر نگذارد
   timeframe?: string; // تایم‌فریم فعال (5m, 15m, 1h, 4h) برای تطبیق خودکار مقیاس تایم‌بالاتر در استراتژی ML
+  useAceLiquidityTarget?: boolean; // تارگت‌گذاری هوشمند روی نزدیک‌ترین پیوت نقدینگی A/C/E در کندل‌های گذشته (نسخه v11)
+  acePivotLookbackCandles?: number; // تعداد کندل‌های گذشته برای جستجوی پیوت A/C/E (پیش‌فرض ۳۰۰)
+  aceMinRR?: number; // حداقل نسبت R:R مجاز برای تارگت پیوت A/C/E (پیش‌فرض ۰.۸)
+  aceMaxRR?: number; // حداکثر نسبت R:R مجاز برای تارگت پیوت A/C/E (پیش‌فرض ۲.۲)
   onBlockedTrade?: (info: { candleIdx: number; reason: 'risk_budget' | 'pos_ratio'; detail?: string }) => void;
 }
 
@@ -203,6 +207,8 @@ export interface StrategyTrade {
   score?: number;
   confidence?: number;
   reason?: string;
+  aceTargetPrice?: number;
+  aceTargetLabel?: 'A' | 'C' | 'E';
 }
 
 export interface BacktestMetrics {

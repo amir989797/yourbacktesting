@@ -151,6 +151,10 @@ export interface ZigZagMlModel {
   minSlPct?: number;
   tpAtrMult: number;
   targetRR?: number;
+  useAceLiquidityTarget?: boolean;
+  acePivotLookbackCandles?: number;
+  aceMinRR?: number;
+  aceMaxRR?: number;
   beTriggerR?: number;
   beLockR?: number;
   timeStopCandles: number;
@@ -189,6 +193,9 @@ export interface CausalZigZagEvent {
   l1Color: 'green' | 'red' | 'blue' | 'dark_blue' | 'white';
   features: Float32Array;
   patternLabelFa: string;
+  aceTargetPrice?: number;
+  aceTargetLabel?: 'A' | 'C' | 'E';
+  aceTargetBarsAgo?: number;
 }
 
 function calcEma(candles: CandleData[], period: number): Float64Array {
@@ -302,7 +309,8 @@ export function extractCausalZigZagEvents(
   precomputedAtr?: number[],
   excludeTailBars = 0,
   minStretchPct = 4.0,
-  _timeframe?: string
+  _timeframe?: string,
+  aceLookbackBars = 600
 ): CausalZigZagEvent[] {
   const n = candles.length;
   const events: CausalZigZagEvent[] = [];
@@ -720,6 +728,43 @@ export function extractCausalZigZagEvents(
       distTo24hExtremeAtr,
     ]);
 
+    // Causal A / C / E liquidity pivot candidate within past lookback candles (default 300):
+    // - SELL: nearest bullish A, C, or E pivot (start of bullish AB/CD/EF leg) below entry price
+    // - BUY: nearest bearish A, C, or E pivot (start of bearish AB/CD/EF leg) above entry price
+    let aceTargetPrice: number | undefined;
+    let aceTargetLabel: 'A' | 'C' | 'E' | undefined;
+    let aceTargetBarsAgo: number | undefined;
+    const aceSnap = rawPivots.length > 64 ? rawPivots.slice(-64).map((p) => ({ ...p })) : rawPivots.map((p) => ({ ...p }));
+    const aceLegs = analyzeZigZagLegs(
+      aceSnap,
+      params.minCandlesForLongLeg,
+      params.longLegAtrMultiplier,
+      params.maxBlueLegPercent,
+      params.maxBreakoutAtrMultiplier,
+      undefined,
+      params.minCandlesForBlueLeg,
+      params.blueLegAtrMultiplier
+    );
+    let bestCandleIdx = -1;
+    for (let li = 0; li < aceLegs.length; li++) {
+      const leg = aceLegs[li];
+      const lbl = leg.startLabel;
+      if (lbl === 'A' || lbl === 'C' || lbl === 'E') {
+        const pt = aceSnap[leg.startIndex];
+        const pIdx = pt?.candleIndex ?? -1;
+        const barsAgo = i - pIdx;
+        if (pIdx >= 0 && barsAgo > 0 && barsAgo <= aceLookbackBars) {
+          const validDir = isBuy ? (!leg.isUp && pt.value > entry) : (leg.isUp && pt.value < entry);
+          if (validDir && pIdx > bestCandleIdx) {
+            bestCandleIdx = pIdx;
+            aceTargetPrice = pt.value;
+            aceTargetLabel = lbl;
+            aceTargetBarsAgo = barsAgo;
+          }
+        }
+      }
+    }
+
     events.push({
       candleIndex: i,
       time: c.time,
@@ -731,6 +776,9 @@ export function extractCausalZigZagEvents(
       l1Color: L1.color,
       features,
       patternLabelFa: describeMatchedPattern(features, L1.color),
+      aceTargetPrice,
+      aceTargetLabel,
+      aceTargetBarsAgo,
     });
   }
 
@@ -786,6 +834,10 @@ export interface MlTrainOptions {
   minSlPct?: number;
   tpAtrMult: number;
   targetRR?: number;
+  useAceLiquidityTarget?: boolean;
+  acePivotLookbackCandles?: number;
+  aceMinRR?: number;
+  aceMaxRR?: number;
   beTriggerR?: number;
   beLockR?: number;
   timeStopCandles: number;
@@ -1378,6 +1430,10 @@ export function trainZigZagMlModel(
     minSlPct: options.minSlPct ?? 4.5,
     tpAtrMult: options.tpAtrMult,
     targetRR: Number(targetRR.toFixed(2)),
+    useAceLiquidityTarget: Boolean(options.useAceLiquidityTarget),
+    acePivotLookbackCandles: options.acePivotLookbackCandles ?? 300,
+    aceMinRR: options.aceMinRR ?? 0.8,
+    aceMaxRR: options.aceMaxRR ?? 2.2,
     beTriggerR: Number(beTriggerR.toFixed(2)),
     beLockR: Number(beLockR.toFixed(2)),
     timeStopCandles: options.timeStopCandles,

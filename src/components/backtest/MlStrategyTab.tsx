@@ -21,7 +21,11 @@ import {
   type MlFeatureCategory,
   type MlTreeNode,
 } from '../../utils/zigzagMlEngine';
-import { PRETRAINED_XT_5M_ML_MODEL } from '../../utils/pretrainedZigZagMlModel';
+import {
+  PRETRAINED_XT_5M_ML_MODEL,
+  PRETRAINED_XT_5M_ML_MODEL_V11,
+  PRETRAINED_ML_MODELS,
+} from '../../utils/pretrainedZigZagMlModel';
 
 interface SavedModelSummary {
   id: string;
@@ -30,6 +34,7 @@ interface SavedModelSummary {
   timeframe: string;
   datasetId: string;
   isActive: boolean;
+  useAceLiquidityTarget?: boolean;
   metrics: ZigZagMlModel['metrics'] | null;
   createdAt: string;
 }
@@ -266,6 +271,10 @@ export const MlStrategyTab: React.FC<MlStrategyTabProps> = ({
   const [l2Lambda, setL2Lambda] = useState(220);
   const [topPercent, setTopPercent] = useState(4.0);
   const [objective, setObjective] = useState<'blended' | 'expected_r' | 'win_prob'>('expected_r');
+  const [useAceLiquidityTarget, setUseAceLiquidityTarget] = useState(false);
+  const [acePivotLookbackCandles, setAcePivotLookbackCandles] = useState(300);
+  const [aceMinRR, setAceMinRR] = useState(0.8);
+  const [aceMaxRR, setAceMaxRR] = useState(2.2);
   const [activateAfterTrain, setActivateAfterTrain] = useState(true);
 
   const [jobStatus, setJobStatus] = useState<TrainingJobStatus>({
@@ -325,6 +334,10 @@ export const MlStrategyTab: React.FC<MlStrategyTabProps> = ({
     setL2Lambda(model.l2Lambda ?? 220);
     setTopPercent(model.topPercent ?? 4.0);
     setObjective(model.objective ?? 'expected_r');
+    setUseAceLiquidityTarget(Boolean(model.useAceLiquidityTarget));
+    setAcePivotLookbackCandles(model.acePivotLookbackCandles ?? 300);
+    setAceMinRR(model.aceMinRR ?? 0.8);
+    setAceMaxRR(model.aceMaxRR ?? 2.2);
 
     const dsList = availableDatasets && availableDatasets.length > 0 ? availableDatasets : datasetsRef.current;
     if (preferredDsId && dsList.some((d) => d.id === preferredDsId)) {
@@ -485,6 +498,10 @@ export const MlStrategyTab: React.FC<MlStrategyTabProps> = ({
           l2Lambda,
           topPercent,
           objective,
+          useAceLiquidityTarget,
+          acePivotLookbackCandles,
+          aceMinRR,
+          aceMaxRR,
           maxChunks: 1000,
           activateAfterTrain,
         }),
@@ -603,11 +620,22 @@ export const MlStrategyTab: React.FC<MlStrategyTabProps> = ({
       <div className="rounded-xl border border-slate-800 bg-[#121620] p-4 sm:p-5">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="space-y-1.5">
-            <div className="flex items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-2.5">
               <Brain className="w-5 h-5 text-emerald-400 shrink-0" />
               <h3 className="text-base sm:text-lg font-bold text-white">
                 {activeModel.name}
               </h3>
+              <span
+                className={`text-[11px] font-bold px-2.5 py-0.5 rounded-md border ${
+                  activeModel.useAceLiquidityTarget
+                    ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                    : 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                }`}
+              >
+                {activeModel.useAceLiquidityTarget
+                  ? `🎯 تارگت هوشمند نقدینگی A/C/E (${activeModel.aceMinRR ?? 0.8}R..${activeModel.aceMaxRR ?? 2.2}R در ${activeModel.acePivotLookbackCandles ?? 300} کندل)`
+                  : `🎯 تارگت ثابت R:R 1:${(activeModel.targetRR || rrRatio).toFixed(2)} (بدون تغییر v10)`}
+              </span>
             </div>
             <p className="text-xs text-slate-400 leading-relaxed max-w-3xl">
               مدل Gradient Boosted Decision Trees کاملاً علّی (بدون نگاه به آینده و بدون ریپینت) آموزش‌دیده روی داده‌های واقعی{' '}
@@ -618,7 +646,33 @@ export const MlStrategyTab: React.FC<MlStrategyTabProps> = ({
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={actionBusy === PRETRAINED_XT_5M_ML_MODEL.id}
+              onClick={() => handleActivateModel(PRETRAINED_XT_5M_ML_MODEL.id)}
+              className={`px-3 py-2 rounded-lg text-xs font-bold border transition-colors cursor-pointer ${
+                activeModel.id === PRETRAINED_XT_5M_ML_MODEL.id
+                  ? 'bg-emerald-600/25 border-emerald-500 text-emerald-200'
+                  : 'bg-[#1a2030] hover:bg-[#232b40] border-slate-700/80 text-slate-300'
+              }`}
+              title="فعال‌سازی نسخه ۱۰ استاندارد با تارگت ثابت 1:1.60"
+            >
+              نسخه v10 (تارگت ثابت 1.6R)
+            </button>
+            <button
+              type="button"
+              disabled={actionBusy === PRETRAINED_XT_5M_ML_MODEL_V11.id}
+              onClick={() => handleActivateModel(PRETRAINED_XT_5M_ML_MODEL_V11.id)}
+              className={`px-3 py-2 rounded-lg text-xs font-bold border transition-colors cursor-pointer ${
+                activeModel.id === PRETRAINED_XT_5M_ML_MODEL_V11.id
+                  ? 'bg-amber-500/25 border-amber-400 text-amber-200'
+                  : 'bg-[#1a2030] hover:bg-[#232b40] border-slate-700/80 text-slate-300'
+              }`}
+              title="فعال‌سازی نسخه ۱۱ با تارگت هوشمند پیوت نقدینگی A/C/E در ۳۰۰ کندل اخیر"
+            >
+              نسخه v11 (تارگت نقدینگی A/C/E)
+            </button>
             <button
               type="button"
               onClick={() => fetchMlState()}
@@ -657,7 +711,11 @@ export const MlStrategyTab: React.FC<MlStrategyTabProps> = ({
             <div className="text-[10px] text-slate-500">حد ضرر ضداسویپ / تارگت / BE</div>
             <div className="font-mono tabular-nums text-emerald-300 mt-0.5">
               {activeModel.minSlPct
-                ? `SL max(${activeModel.minSlPct}%, ${activeModel.slAtrMult}A) • ${(activeModel.targetRR || rrRatio).toFixed(2)}R`
+                ? `SL max(${activeModel.minSlPct}%, ${activeModel.slAtrMult}A) • ${
+                    activeModel.useAceLiquidityTarget
+                      ? `A/C/E (${activeModel.aceMinRR ?? 0.8}..${activeModel.aceMaxRR ?? 2.2}R | پایه ${(activeModel.targetRR || rrRatio).toFixed(2)}R)`
+                      : `${(activeModel.targetRR || rrRatio).toFixed(2)}R`
+                  }`
                 : `SL ${activeModel.slAtrMult}A • TP ${activeModel.tpAtrMult}A (${rrRatio.toFixed(1)}R)`}
               {activeModel.beTriggerR && activeModel.beTriggerR > 0
                 ? ` • BE ${activeModel.beTriggerR}→+${(activeModel.beLockR ?? 0).toFixed(2)}R`
@@ -1119,10 +1177,73 @@ export const MlStrategyTab: React.FC<MlStrategyTabProps> = ({
             </label>
             <div className="space-y-1 sm:col-span-2 lg:col-span-1">
               <span className="text-[10px] text-slate-400">معماری ضد-اورفیت</span>
-              <div className="w-full rounded-lg bg-[#0b0e14] border border-slate-800 px-2 py-1.5 font-mono text-[11px] text-slate-300 text-center" title="معماری v10 به‌صورت خودکار استامپ‌های یکنوای عمق ۱ (۲۲ ویژگی × ۷ باکت) می‌سازد">
+              <div className="w-full rounded-lg bg-[#0b0e14] border border-slate-800 px-2 py-1.5 font-mono text-[11px] text-slate-300 text-center" title="معماری v10/v11 به‌صورت خودکار استامپ‌های یکنوای عمق ۱ (۲۲ ویژگی × ۷ باکت) می‌سازد">
                 Depth {maxDepth} • Stumps
               </div>
             </div>
+          </div>
+
+          {/* Smart A/C/E Liquidity Pivot Target Option (v11 Feature) */}
+          <div className="rounded-lg bg-[#0b0e14] border border-amber-500/35 p-3 space-y-2.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="flex items-center gap-2 font-bold text-amber-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={useAceLiquidityTarget}
+                  onChange={(e) => setUseAceLiquidityTarget(e.target.checked)}
+                  disabled={jobStatus.isRunning}
+                  className="rounded border-slate-600 bg-slate-900 accent-amber-500"
+                />
+                <span>تارگت‌گذاری هوشمند پیوت نقدینگی A / C / E (ویژگی نسخه v11)</span>
+              </label>
+              <span className="text-[10px] text-slate-400">
+                {useAceLiquidityTarget
+                  ? 'در صورت نبود پیوت معتبر در بازه R:R، تارگت روی R:R پایه قرار می‌گیرد'
+                  : 'غیرفعال (تارگت ثابت R:R مانند v10)'}
+              </span>
+            </div>
+            {useAceLiquidityTarget && (
+              <div className="grid grid-cols-3 gap-2.5 pt-1">
+                <label className="space-y-1">
+                  <span className="text-[10px] text-slate-400">بازه جستجوی پیوت (کندل)</span>
+                  <input
+                    type="number"
+                    min={20}
+                    max={1000}
+                    value={acePivotLookbackCandles}
+                    onChange={(e) => setAcePivotLookbackCandles(Number(e.target.value) || 300)}
+                    disabled={jobStatus.isRunning}
+                    className="w-full rounded bg-[#121620] border border-slate-700/80 px-2 py-1 font-mono text-amber-200"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-[10px] text-slate-400">حداقل R:R پیوت (Min R)</span>
+                  <input
+                    type="number"
+                    step="0.1"
+                    min={0.4}
+                    max={5}
+                    value={aceMinRR}
+                    onChange={(e) => setAceMinRR(Number(e.target.value) || 0.8)}
+                    disabled={jobStatus.isRunning}
+                    className="w-full rounded bg-[#121620] border border-slate-700/80 px-2 py-1 font-mono text-amber-200"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-[10px] text-slate-400">حداکثر R:R پیوت (Max R)</span>
+                  <input
+                    type="number"
+                    step="0.1"
+                    min={0.6}
+                    max={10}
+                    value={aceMaxRR}
+                    onChange={(e) => setAceMaxRR(Number(e.target.value) || 2.2)}
+                    disabled={jobStatus.isRunning}
+                    className="w-full rounded bg-[#121620] border border-slate-700/80 px-2 py-1 font-mono text-amber-200"
+                  />
+                </label>
+              </div>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
@@ -1237,6 +1358,11 @@ export const MlStrategyTab: React.FC<MlStrategyTabProps> = ({
                         <div className="text-xs font-bold text-slate-100 truncate flex items-center gap-1.5">
                           {isAct && <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />}
                           <span className="truncate">{m.name}</span>
+                          {m.useAceLiquidityTarget && (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-300 shrink-0">
+                              A/C/E Target
+                            </span>
+                          )}
                         </div>
                         <div className="text-[11px] text-slate-400 font-mono tabular-nums mt-1">
                           {m.exchange.toUpperCase()} • {m.timeframe}
@@ -1265,7 +1391,7 @@ export const MlStrategyTab: React.FC<MlStrategyTabProps> = ({
                             فعال‌سازی
                           </button>
                         )}
-                        {m.id !== PRETRAINED_XT_5M_ML_MODEL.id && (
+                        {!PRETRAINED_ML_MODELS.some((pm) => pm.id === m.id) && (
                           <button
                             type="button"
                             disabled={actionBusy === m.id}
