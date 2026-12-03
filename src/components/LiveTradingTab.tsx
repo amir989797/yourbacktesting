@@ -2451,10 +2451,10 @@ export const LiveTradingTab: React.FC<LiveTradingTabProps> = ({
                   </button>
                 </div>
 
-                {/* انتخاب مدل v10 / v11 و کلید تارگت هوشمند پیوت نقدینگی A/C/E */}
+                {/* انتخاب مدل v10 / v11 / v12 و کلید تارگت هوشمند پیوت نقدینگی A/C/E */}
                 <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-[#0d1420]/90 border border-emerald-500/30">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-[11px] font-bold text-amber-300">شیوه تارگت‌گذاری استراتژی ۴:</span>
+                    <span className="text-[11px] font-bold text-amber-300">انتخاب نسخه مدل استراتژی ۴:</span>
                     <button
                       type="button"
                       onClick={async () => {
@@ -2470,14 +2470,12 @@ export const LiveTradingTab: React.FC<LiveTradingTabProps> = ({
                         } catch {}
                       }}
                       className={`px-2.5 py-1 rounded-md text-[11px] font-bold border cursor-pointer transition-colors ${
-                        !(typeof serverActiveConfig?.useAceLiquidityTarget === 'boolean'
-                          ? serverActiveConfig.useAceLiquidityTarget
-                          : Boolean(activeMlModelSummary?.useAceLiquidityTarget))
+                        activeMlModelSummary?.id === 'pretrained_xt_5m_zigzag_gbdt_v10'
                           ? 'bg-emerald-500/25 border-emerald-400 text-emerald-200'
                           : 'bg-[#141c2b] border-slate-700 text-slate-300 hover:border-slate-500'
                       }`}
                     >
-                      v10: تارگت ثابت R:R (1:{activeMlModelSummary?.targetRR ?? 1.6})
+                      v10: تارگت ثابت R:R (1:1.6)
                     </button>
                     <button
                       type="button"
@@ -2491,22 +2489,47 @@ export const LiveTradingTab: React.FC<LiveTradingTabProps> = ({
                           await syncConfigToServer({
                             useAceLiquidityTarget: true,
                             acePivotLookbackCandles: 300,
-                            aceMinRR: 0.8,
-                            aceMaxRR: 2.2,
+                            aceMinRR: 1.1,
+                            aceMaxRR: 2.5,
                           });
                           await fetchServerScannerStatus();
-                          showToast('✅ نسخه v11 (تارگت هوشمند پیوت نقدینگی A/C/E در ۳۰۰ کندل • ۰.۸R تا ۲.۲R) فعال شد');
+                          showToast('✅ نسخه v11 (تارگت هوشمند نقدینگی A/C/E در ۳۰۰ کندل • ۱.۱R تا ۲.۵R) فعال شد');
                         } catch {}
                       }}
                       className={`px-2.5 py-1 rounded-md text-[11px] font-bold border cursor-pointer transition-colors ${
-                        (typeof serverActiveConfig?.useAceLiquidityTarget === 'boolean'
-                          ? serverActiveConfig.useAceLiquidityTarget
-                          : Boolean(activeMlModelSummary?.useAceLiquidityTarget))
+                        activeMlModelSummary?.id === 'pretrained_xt_5m_zigzag_gbdt_v11'
                           ? 'bg-amber-500/25 border-amber-400 text-amber-200'
                           : 'bg-[#141c2b] border-slate-700 text-slate-300 hover:border-slate-500'
                       }`}
                     >
-                      v11: تارگت هوشمند نقدینگی پیوت A/C/E (۳۰۰ کندل • ۰.۸R..۲.۲R)
+                      v11: تارگت نقدینگی (۳۰۰ کندل • ۱.۱R..۲.۵R)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await fetch('/api/ml/activate-model', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ modelId: 'pretrained_xt_5m_zigzag_gbdt_v12' }),
+                          });
+                          await syncConfigToServer({
+                            useAceLiquidityTarget: true,
+                            acePivotLookbackCandles: 360,
+                            aceMinRR: 1.3,
+                            aceMaxRR: 2.8,
+                          });
+                          await fetchServerScannerStatus();
+                          showToast('✅ نسخه v12 (سورتینو-تعدیل‌شده دوجهته + تارگت نقدینگی ۳۶۰ کندل • ۱.۳R تا ۲.۸R) فعال شد');
+                        } catch {}
+                      }}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-bold border cursor-pointer transition-colors ${
+                        activeMlModelSummary?.id === 'pretrained_xt_5m_zigzag_gbdt_v12'
+                          ? 'bg-cyan-500/25 border-cyan-400 text-cyan-200'
+                          : 'bg-[#141c2b] border-slate-700 text-slate-300 hover:border-slate-500'
+                      }`}
+                    >
+                      v12: سورتینو + R² + نقدینگی (۳۶۰ کندل • ۱.۳R..۲.۸R)
                     </button>
                   </div>
                   <span className="text-[10px] text-slate-400">

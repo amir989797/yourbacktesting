@@ -24,6 +24,7 @@ import {
 import {
   PRETRAINED_XT_5M_ML_MODEL,
   PRETRAINED_XT_5M_ML_MODEL_V11,
+  PRETRAINED_XT_5M_ML_MODEL_V12,
   PRETRAINED_ML_MODELS,
 } from '../../utils/pretrainedZigZagMlModel';
 
@@ -245,9 +246,9 @@ export const MlStrategyTab: React.FC<MlStrategyTabProps> = ({
   const [actionBusy, setActionBusy] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
-  // Training Studio form state (v10 zero-overfit bidirectional defaults)
+  // Training Studio form state (v12 institutional Sortino + R² + Smart Liquidity defaults)
   const [datasetId, setDatasetId] = useState('');
-  const [modelName, setModelName] = useState('مدل XT 5m ZigZag ML v10 دوجهته');
+  const [modelName, setModelName] = useState('مدل XT 5m ZigZag ML v12 دوجهته (سورتینو)');
   const [atrPeriod, setAtrPeriod] = useState(17);
   const [minCandles, setMinCandles] = useState(4);
   const [atrMultiplier, setAtrMultiplier] = useState(3.5);
@@ -257,24 +258,24 @@ export const MlStrategyTab: React.FC<MlStrategyTabProps> = ({
   const [blueLegAtrMultiplier, setBlueLegAtrMultiplier] = useState(4.75);
   const [maxBlueLegPercent, setMaxBlueLegPercent] = useState(95);
   const [maxBreakoutAtrMultiplier, setMaxBreakoutAtrMultiplier] = useState(4);
-  const [slAtrMult, setSlAtrMult] = useState(6.5);
-  const [minSlPct, setMinSlPct] = useState(5.5);
-  const [targetRR, setTargetRR] = useState(1.60);
-  const [tpAtrMult, setTpAtrMult] = useState(10.4);
+  const [slAtrMult, setSlAtrMult] = useState(5.5);
+  const [minSlPct, setMinSlPct] = useState(4.5);
+  const [targetRR, setTargetRR] = useState(1.80);
+  const [tpAtrMult, setTpAtrMult] = useState(9.9);
   const [beTriggerR, setBeTriggerR] = useState(0.75);
   const [beLockR, setBeLockR] = useState(0.25);
-  const [timeStopCandles, setTimeStopCandles] = useState(200);
+  const [timeStopCandles, setTimeStopCandles] = useState(150);
   const [minAtrPct, setMinAtrPct] = useState(0.30);
-  const [minStretchPct, setMinStretchPct] = useState(4.75);
+  const [minStretchPct, setMinStretchPct] = useState(4.0);
   const [numTrees, setNumTrees] = useState(115);
   const [maxDepth, setMaxDepth] = useState(1);
-  const [l2Lambda, setL2Lambda] = useState(210);
-  const [topPercent, setTopPercent] = useState(5.0);
+  const [l2Lambda, setL2Lambda] = useState(220);
+  const [topPercent, setTopPercent] = useState(4.5);
   const [objective, setObjective] = useState<'blended' | 'expected_r' | 'win_prob'>('expected_r');
   const [useAceLiquidityTarget, setUseAceLiquidityTarget] = useState(true);
-  const [acePivotLookbackCandles, setAcePivotLookbackCandles] = useState(300);
-  const [aceMinRR, setAceMinRR] = useState(1.1);
-  const [aceMaxRR, setAceMaxRR] = useState(2.5);
+  const [acePivotLookbackCandles, setAcePivotLookbackCandles] = useState(360);
+  const [aceMinRR, setAceMinRR] = useState(1.3);
+  const [aceMaxRR, setAceMaxRR] = useState(2.8);
   const [activateAfterTrain, setActivateAfterTrain] = useState(true);
 
   const [jobStatus, setJobStatus] = useState<TrainingJobStatus>({
@@ -672,6 +673,19 @@ export const MlStrategyTab: React.FC<MlStrategyTabProps> = ({
               title="فعال‌سازی نسخه ۱۱ با تارگت هوشمند پیوت نقدینگی A/C/E در ۳۰۰ کندل اخیر"
             >
               نسخه v11 (تارگت نقدینگی A/C/E)
+            </button>
+            <button
+              type="button"
+              disabled={actionBusy === PRETRAINED_XT_5M_ML_MODEL_V12.id}
+              onClick={() => handleActivateModel(PRETRAINED_XT_5M_ML_MODEL_V12.id)}
+              className={`px-3 py-2 rounded-lg text-xs font-bold border transition-colors cursor-pointer ${
+                activeModel.id === PRETRAINED_XT_5M_ML_MODEL_V12.id
+                  ? 'bg-cyan-500/25 border-cyan-400 text-cyan-200'
+                  : 'bg-[#1a2030] hover:bg-[#232b40] border-slate-700/80 text-slate-300'
+              }`}
+              title="فعال‌سازی نسخه ۱۲ (سورتینو-تعدیل‌شده دوجهته، پایداری R² و اولسر پایین، تارگت نقدینگی ۳۶۰ کندل ۱.۳R..۲.۸R)"
+            >
+              نسخه v12 (سورتینو + R² + نقدینگی)
             </button>
             <button
               type="button"
@@ -1177,13 +1191,13 @@ export const MlStrategyTab: React.FC<MlStrategyTabProps> = ({
             </label>
             <div className="space-y-1 sm:col-span-2 lg:col-span-1">
               <span className="text-[10px] text-slate-400">معماری ضد-اورفیت</span>
-              <div className="w-full rounded-lg bg-[#0b0e14] border border-slate-800 px-2 py-1.5 font-mono text-[11px] text-slate-300 text-center" title="معماری v11 Tail-LogPF: حذف هم‌خطی (|r|≤0.60)، فیلتر ضد-معکوس‌شدن، پایداری ۳-بلوکی و استامپ‌های یکنوای عمق ۱">
-                Depth {maxDepth} • Tail-LogPF
+              <div className="w-full rounded-lg bg-[#0b0e14] border border-slate-800 px-2 py-1.5 font-mono text-[11px] text-cyan-300 text-center" title="معماری v12 Dual-Side Downside-Sortino: هسته مجزای لانگ/شورت، حذف هم‌خطی (|r|≤0.55)، پایداری ۴-بلوکی و بیشینه‌سازی Sortino/SNR">
+                Depth {maxDepth} • Dual-Side Sortino
               </div>
             </div>
           </div>
 
-          {/* Smart A/C/E Liquidity Pivot Target Option (v11 Feature) */}
+          {/* Smart A/C/E Liquidity Pivot Target Option (v11/v12 Feature) */}
           <div className="rounded-lg bg-[#0b0e14] border border-amber-500/35 p-3 space-y-2.5 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <label className="flex items-center gap-2 font-bold text-amber-300 cursor-pointer">
@@ -1194,7 +1208,7 @@ export const MlStrategyTab: React.FC<MlStrategyTabProps> = ({
                   disabled={jobStatus.isRunning}
                   className="rounded border-slate-600 bg-slate-900 accent-amber-500"
                 />
-                <span>تارگت‌گذاری هوشمند پیوت نقدینگی (A/C/E + پیوت ساختاری زیگزاگ • v11)</span>
+                <span>تارگت‌گذاری هوشمند پیوت نقدینگی (A/C/E + پیوت ساختاری زیگزاگ • v11/v12)</span>
               </label>
               <span className="text-[10px] text-slate-400">
                 {useAceLiquidityTarget

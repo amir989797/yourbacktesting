@@ -44,7 +44,11 @@ import {
 import { Timeframe, ZigZagSettings } from '../../types/crypto';
 import { BacktestResultItem, GLOBAL_CANDLE_CACHE } from './types';
 import { getActiveMlModel, setActiveMlModel } from '../../utils/zigzagMlEngine';
-import { PRETRAINED_XT_5M_ML_MODEL, PRETRAINED_XT_5M_ML_MODEL_V11 } from '../../utils/pretrainedZigZagMlModel';
+import {
+  PRETRAINED_XT_5M_ML_MODEL,
+  PRETRAINED_XT_5M_ML_MODEL_V11,
+  PRETRAINED_XT_5M_ML_MODEL_V12,
+} from '../../utils/pretrainedZigZagMlModel';
 
 export interface ManualBacktestTabProps {
   selectedStrategyId: 'strategy_1_e_breakout' | 'strategy_2_next_pivot' | 'strategy_3_ab_midpoint' | 'strategy_4_ml_zigzag';
@@ -324,6 +328,15 @@ export const ManualBacktestTab: React.FC<ManualBacktestTabProps> = ({
   const [activeMlId, setActiveMlId] = useState<string>(() => getActiveMlModel()?.id || PRETRAINED_XT_5M_ML_MODEL.id);
   const [activeMlName, setActiveMlName] = useState<string>(() => getActiveMlModel()?.name || PRETRAINED_XT_5M_ML_MODEL.name);
   const [activeMlUseAce, setActiveMlUseAce] = useState<boolean>(() => Boolean(getActiveMlModel()?.useAceLiquidityTarget));
+  const [activeMlAceMeta, setActiveMlAceMeta] = useState<{ lookback: number; minRR: number; maxRR: number; targetRR: number }>(() => {
+    const m = getActiveMlModel();
+    return {
+      lookback: m?.acePivotLookbackCandles ?? 300,
+      minRR: m?.aceMinRR ?? 1.1,
+      maxRR: m?.aceMaxRR ?? 2.5,
+      targetRR: m?.targetRR ?? 1.6,
+    };
+  });
   const [isSwitchingMl, setIsSwitchingMl] = useState<boolean>(false);
 
   useEffect(() => {
@@ -334,6 +347,12 @@ export const ManualBacktestTab: React.FC<ManualBacktestTabProps> = ({
         setActiveMlId(cur.id);
         setActiveMlName(cur.name || cur.id);
         setActiveMlUseAce(Boolean(cur.useAceLiquidityTarget));
+        setActiveMlAceMeta({
+          lookback: cur.acePivotLookbackCandles ?? 300,
+          minRR: cur.aceMinRR ?? 1.1,
+          maxRR: cur.aceMaxRR ?? 2.5,
+          targetRR: cur.targetRR ?? 1.6,
+        });
       }
     };
     syncActiveMl();
@@ -349,6 +368,12 @@ export const ManualBacktestTab: React.FC<ManualBacktestTabProps> = ({
       setActiveMlId(targetModel.id);
       setActiveMlName(targetModel.name);
       setActiveMlUseAce(Boolean(targetModel.useAceLiquidityTarget));
+      setActiveMlAceMeta({
+        lookback: targetModel.acePivotLookbackCandles ?? 300,
+        minRR: targetModel.aceMinRR ?? 1.1,
+        maxRR: targetModel.aceMaxRR ?? 2.5,
+        targetRR: targetModel.targetRR ?? 1.6,
+      });
       await fetch('/api/ml/activate-model', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -413,11 +438,23 @@ export const ManualBacktestTab: React.FC<ManualBacktestTabProps> = ({
                               : 'bg-[#131a26] border-slate-700 text-slate-300 hover:border-slate-500'
                           }`}
                         >
-                          v11 آماده (تارگت هوشمند نقدینگی A/C/E)
+                          v11 آماده (تارگت نقدینگی A/C/E)
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isScanning || isSwitchingMl}
+                          onClick={() => handleSwitchMlVersion(PRETRAINED_XT_5M_ML_MODEL_V12)}
+                          className={`px-2 py-0.5 rounded font-bold border cursor-pointer transition-colors ${
+                            activeMlId === PRETRAINED_XT_5M_ML_MODEL_V12.id
+                              ? 'bg-cyan-500/30 border-cyan-400 text-cyan-100'
+                              : 'bg-[#131a26] border-slate-700 text-slate-300 hover:border-slate-500'
+                          }`}
+                        >
+                          v12 آماده (سورتینو + R² + نقدینگی)
                         </button>
                       </div>
                       <div>
-                        تنظیمات زیگزاگ، حدضرر/تارگت، خروج زمانی و فیلتر ATR/کشیدگی مستقیماً از مدل ML فعال خوانده می‌شوند ({activeMlUseAce ? 'تارگت نزدیک‌ترین پیوت نقدینگی A/C/E در ۳۰۰ کندل با بازه ۰.۸R تا ۲.۲R' : 'تارگت ثابت 1:1.60'}).
+                        تنظیمات زیگزاگ، حدضرر/تارگت، خروج زمانی و فیلتر ATR/کشیدگی مستقیماً از مدل ML فعال خوانده می‌شوند ({activeMlUseAce ? `تارگت نزدیک‌ترین پیوت نقدینگی A/C/E در ${activeMlAceMeta.lookback} کندل با بازه ${activeMlAceMeta.minRR}R تا ${activeMlAceMeta.maxRR}R` : `تارگت ثابت 1:${activeMlAceMeta.targetRR.toFixed(2)}`}).
                       </div>
                     </div>
                   )}

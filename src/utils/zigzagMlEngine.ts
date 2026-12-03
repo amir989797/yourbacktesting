@@ -1090,17 +1090,82 @@ interface SingleSideCoreResult {
 }
 
 /**
- * v11 Zero-Overfit Tail-LogPF Monotonic Quantile-Stump Trainer:
+ * v12 Zero-Overfit Downside-Sortino & 4-Block Regime-Consistent Trainer:
  * - Applies exact 1 / hourCount cluster de-weighting so simultaneous market-wide dumps/pumps
  *   never dominate feature importance over single-position trade quality.
- * - Replaces outlier-sensitive linear Pearson correlation with Weighted Tail-LogPF lift & spread
- *   plus a strict NO-INVERSION guard (extreme tail MUST beat the middle Q35..Q65), eliminating
- *   parabolic blow-off traps where linear correlation fools monotonic trees.
- * - Enforces 3-sub-fold chronological consistency inside Train + Validation tail agreement
- *   (strict zero-OOS-leakage) + greedy collinearity pruning (|r| <= 0.60, max 12 independent features).
- * - Fits smooth Bayesian-shrunken monotonic depth-1 quantile stumps strictly on Train samples.
+ * - Optimizes Bayesian-shrunken Weighted Downside-Sortino (μ_w / sqrt(E_w[min(0, r)^2] + prior)),
+ *   quadratically penalizing full stop-outs to simultaneously improve Annualized & Per-Trade Sharpe/SNR,
+ *   Annualized & Per-Trade Sortino, Positive Trade/Daily Skewness, Low Excess Kurtosis, R-Squared,
+ *   and Ulcer Index.
+ * - Enforces 4-sub-block chronological consistency inside Train (>=3/4 positive blocks),
+ *   strict NO-INVERSION guard (extreme tail MUST beat middle Q35..Q65), Validation agreement,
+ *   and greedy collinearity pruning (|r| <= 0.55, max 10 independent features per side).
  */
-function trainTailLogPfCore(
+function buildHourClusterWeights(arr: MlTrainingSample[]): Float64Array {
+  const n = arr.length;
+  const wArr = new Float64Array(n);
+  if (n === 0) return wArr;
+  const isMs = arr[0].time > 1e12;
+  const hourDiv = isMs ? 3600000 : 3600;
+  const counts = new Map<number, number>();
+  for (let i = 0; i < n; i++) {
+    const h = Math.floor(arr[i].time / hourDiv);
+    counts.set(h, (counts.get(h) || 0) + 1);
+  }
+  let sw = 0;
+  for (let i = 0; i < n; i++) {
+    const h = Math.floor(arr[i].time / hourDiv);
+    const wi = 1 / (counts.get(h) || 1);
+    wArr[i] = wi;
+    sw += wi;
+  }
+  const sc = n / Math.max(1e-9, sw);
+  for (let i = 0; i < n; i++) wArr[i] *= sc;
+  return wArr;
+}
+
+function weightedSortinoMetric(
+  arr: MlTrainingSample[],
+  w: Float64Array,
+  mask: (s: MlTrainingSample) => boolean,
+  priorN: number,
+  objective: 'expected_r' | 'win_prob' | 'blended'
+): number {
+  if (objective === 'win_prob') {
+    let pos = priorN * 0.5;
+    let neg = priorN * 0.5;
+    for (let i = 0; i < arr.length; i++) {
+      if (!mask(arr[i])) continue;
+      if (arr[i].rMultiple >= 0.08) pos += w[i];
+      else neg += w[i];
+    }
+    return Math.log(pos / Math.max(1e-9, neg));
+  }
+
+  let sw = 0;
+  let swr = 0;
+  let swDownSq = 0;
+  for (let i = 0; i < arr.length; i++) {
+    if (!mask(arr[i])) continue;
+    const wi = w[i];
+    const r = arr[i].rMultiple;
+    const val =
+      objective === 'blended'
+        ? (r >= 0.08 ? 0.30 : -0.30) + 0.70 * Math.max(-1.2, Math.min(2.5, r))
+        : r;
+    sw += wi;
+    swr += wi * val;
+    if (val < 0) {
+      swDownSq += wi * val * val;
+    }
+  }
+  const denom = sw + priorN;
+  const mean = swr / Math.max(1e-9, denom);
+  const downDev = Math.sqrt((swDownSq + 0.16 * priorN) / Math.max(1e-9, denom));
+  return downDev > 1e-6 ? mean / downDev : 0;
+}
+
+function trainSortinoSideCore(
   train: MlTrainingSample[],
   val: MlTrainingSample[],
   opts: {
@@ -1113,8 +1178,8 @@ function trainTailLogPfCore(
   }
 ): SingleSideCoreResult {
   const { lr, lambda, objective } = opts;
-  const maxFeatures = opts.maxFeatures ?? 12;
-  const corrCap = opts.corrCap ?? 0.60;
+  const maxFeatures = opts.maxFeatures ?? 10;
+  const corrCap = opts.corrCap ?? 0.55;
   const tailFrac = opts.tailFrac ?? 0.15;
   const n = train.length;
   const featGain = new Float64Array(ML_NUM_FEATURES);
@@ -1123,57 +1188,6 @@ function trainTailLogPfCore(
   if (n < 20) {
     return { baseScore: 0, trees, featGain };
   }
-
-  const isMs = train[0].time > 1e12;
-  const hourDiv = isMs ? 3600000 : 3600;
-  const isLogLoss = objective === 'win_prob';
-
-  const buildHourWeights = (arr: MlTrainingSample[]) => {
-    const counts = new Map<number, number>();
-    for (let i = 0; i < arr.length; i++) {
-      const h = Math.floor(arr[i].time / hourDiv);
-      counts.set(h, (counts.get(h) || 0) + 1);
-    }
-    const wArr = new Float64Array(arr.length);
-    let sw = 0;
-    for (let i = 0; i < arr.length; i++) {
-      const h = Math.floor(arr[i].time / hourDiv);
-      const wi = 1 / (counts.get(h) || 1);
-      wArr[i] = wi;
-      sw += wi;
-    }
-    const sc = arr.length / Math.max(1e-9, sw);
-    for (let i = 0; i < arr.length; i++) wArr[i] *= sc;
-    return wArr;
-  };
-
-  const weightedLogMetric = (
-    arr: MlTrainingSample[],
-    w: Float64Array,
-    mask: (s: MlTrainingSample) => boolean,
-    prior: number
-  ): number => {
-    let pos = prior;
-    let neg = prior;
-    for (let i = 0; i < arr.length; i++) {
-      if (!mask(arr[i])) continue;
-      const r = arr[i].rMultiple;
-      if (isLogLoss) {
-        if (r >= 0.08) pos += w[i];
-        else neg += w[i];
-      } else if (objective === 'blended') {
-        const wrTerm = r >= 0.08 ? 0.35 : -0.35;
-        const rTerm = 0.65 * Math.max(-1.2, Math.min(2.2, r));
-        const val = wrTerm + rTerm;
-        if (val > 0) pos += w[i] * val;
-        else neg += w[i] * Math.abs(val);
-      } else {
-        if (r > 0) pos += w[i] * r;
-        else neg += w[i] * Math.abs(r);
-      }
-    }
-    return Math.log(pos / neg);
-  };
 
   const calcFeatCorr = (arr: MlTrainingSample[], f1: number, f2: number): number => {
     const len = arr.length;
@@ -1196,25 +1210,27 @@ function trainTailLogPfCore(
     return v1 > 1e-12 && v2 > 1e-12 ? cov / Math.sqrt(v1 * v2) : 0;
   };
 
-  const wTr = buildHourWeights(train);
-  const wVa = buildHourWeights(val);
-  const b1 = Math.floor(n / 3);
-  const b2 = Math.floor((2 * n) / 3);
-  const f1 = train.slice(0, b1);
-  const f2 = train.slice(b1, b2);
-  const f3 = train.slice(b2);
-  const wf1 = buildHourWeights(f1);
-  const wf2 = buildHourWeights(f2);
-  const wf3 = buildHourWeights(f3);
+  const wTr = buildHourClusterWeights(train);
+  const wVa = buildHourClusterWeights(val);
+  const q1 = Math.floor(n * 0.25);
+  const q2 = Math.floor(n * 0.50);
+  const q3 = Math.floor(n * 0.75);
+  const blocks = [
+    train.slice(0, q1),
+    train.slice(q1, q2),
+    train.slice(q2, q3),
+    train.slice(q3),
+  ];
+  const wBlocks = blocks.map(buildHourClusterWeights);
 
-  const baseLogTr = weightedLogMetric(train, wTr, () => true, 2);
-  const baseLogVa = weightedLogMetric(val, wVa, () => true, 2);
+  const baseTr = weightedSortinoMetric(train, wTr, () => true, 8, objective);
+  const baseVa = weightedSortinoMetric(val, wVa, () => true, 8, objective);
 
   const strictCands: { fi: number; dir: 1 | -1; score: number }[] = [];
   const relaxedCands: { fi: number; dir: 1 | -1; score: number }[] = [];
 
   for (let fi = 0; fi < ML_NUM_FEATURES; fi++) {
-    // Exclude f=42 (raw dollar_vol_log: XT contractSize varies 100,000x) and f=34 (isLong direction flag)
+    // Exclude f=42 (raw dollar_vol_log: XT contractSize varies 100,000x) and f=34 (isLong direction router)
     if (fi === 42 || fi === 34) continue;
     const vals = new Float64Array(n);
     for (let i = 0; i < n; i++) {
@@ -1227,14 +1243,14 @@ function trainTailLogPfCore(
     const q65 = vals[Math.floor(n * 0.65)];
     if (qHi <= qLo + 1e-7) continue;
 
-    const trHi = weightedLogMetric(train, wTr, (s) => (fi < s.features.length ? s.features[fi] : 0) >= qHi, 6);
-    const trLo = weightedLogMetric(train, wTr, (s) => (fi < s.features.length ? s.features[fi] : 0) <= qLo, 6);
-    const trMid = weightedLogMetric(train, wTr, (s) => {
+    const trHi = weightedSortinoMetric(train, wTr, (s) => (fi < s.features.length ? s.features[fi] : 0) >= qHi, 10, objective);
+    const trLo = weightedSortinoMetric(train, wTr, (s) => (fi < s.features.length ? s.features[fi] : 0) <= qLo, 10, objective);
+    const trMid = weightedSortinoMetric(train, wTr, (s) => {
       const xv = fi < s.features.length ? s.features[fi] : 0;
       return xv >= q35 && xv <= q65;
-    }, 6);
-    const vaHi = weightedLogMetric(val, wVa, (s) => (fi < s.features.length ? s.features[fi] : 0) >= qHi, 5);
-    const vaLo = weightedLogMetric(val, wVa, (s) => (fi < s.features.length ? s.features[fi] : 0) <= qLo, 5);
+    }, 10, objective);
+    const vaHi = weightedSortinoMetric(val, wVa, (s) => (fi < s.features.length ? s.features[fi] : 0) >= qHi, 8, objective);
+    const vaLo = weightedSortinoMetric(val, wVa, (s) => (fi < s.features.length ? s.features[fi] : 0) <= qLo, 8, objective);
 
     for (const dir of [1, -1] as const) {
       const trTail = dir === 1 ? trHi : trLo;
@@ -1242,29 +1258,34 @@ function trainTailLogPfCore(
       const vaTail = dir === 1 ? vaHi : vaLo;
       const vaOpp = dir === 1 ? vaLo : vaHi;
 
-      const trLift = trTail - baseLogTr;
+      const trLift = trTail - baseTr;
       const trSpread = trTail - trOpp;
       const trNoInvert = trTail - trMid;
-      const vaLift = vaTail - baseLogVa;
+      const vaLift = vaTail - baseVa;
       const vaSpread = vaTail - vaOpp;
 
-      if (trLift > 0.05 && trSpread > 0.08 && trNoInvert > 0.03 && vaLift > 0.02 && vaSpread > 0.04) {
-        const sps = [
-          weightedLogMetric(f1, wf1, (s) => (dir === 1 ? s.features[fi] >= qHi : s.features[fi] <= qLo), 4) -
-            weightedLogMetric(f1, wf1, (s) => (dir === 1 ? s.features[fi] <= qLo : s.features[fi] >= qHi), 4),
-          weightedLogMetric(f2, wf2, (s) => (dir === 1 ? s.features[fi] >= qHi : s.features[fi] <= qLo), 4) -
-            weightedLogMetric(f2, wf2, (s) => (dir === 1 ? s.features[fi] <= qLo : s.features[fi] >= qHi), 4),
-          weightedLogMetric(f3, wf3, (s) => (dir === 1 ? s.features[fi] >= qHi : s.features[fi] <= qLo), 4) -
-            weightedLogMetric(f3, wf3, (s) => (dir === 1 ? s.features[fi] <= qLo : s.features[fi] >= qHi), 4),
-        ];
-        const posFolds = sps.filter((v) => v > 0.02).length;
-        const minFoldSp = Math.min(...sps);
-        if (posFolds >= 2 && minFoldSp > -0.15) {
-          const sc = Math.sqrt(trLift * vaLift) + 0.5 * Math.sqrt(trSpread * vaSpread);
-          strictCands.push({ fi, dir, score: sc });
+      if (trLift > 0.025 && trSpread > 0.05 && trNoInvert > 0.01 && vaLift > 0.01 && vaSpread > 0.02) {
+        let posBlocks = 0;
+        let minBlockSp = Infinity;
+        for (let bi = 0; bi < 4; bi++) {
+          const sp =
+            weightedSortinoMetric(blocks[bi], wBlocks[bi], (s) => (dir === 1 ? s.features[fi] >= qHi : s.features[fi] <= qLo), 6, objective) -
+            weightedSortinoMetric(blocks[bi], wBlocks[bi], (s) => (dir === 1 ? s.features[fi] <= qLo : s.features[fi] >= qHi), 6, objective);
+          if (sp > 0.01) posBlocks++;
+          if (sp < minBlockSp) minBlockSp = sp;
         }
-      } else if (trLift > 0.01 && trSpread > 0.02 && vaSpread > 0) {
-        const sc = Math.sqrt(Math.max(0.0001, trLift * Math.max(0.001, vaLift))) + 0.3 * Math.sqrt(Math.max(0.0001, trSpread * vaSpread));
+        if (posBlocks >= 3 && minBlockSp > -0.15) {
+          const sc = Math.sqrt(trLift * vaLift) + 0.45 * Math.sqrt(trSpread * vaSpread);
+          strictCands.push({ fi, dir, score: sc });
+        } else if (posBlocks >= 2 && minBlockSp > -0.18) {
+          const sc = (Math.sqrt(trLift * vaLift) + 0.40 * Math.sqrt(trSpread * vaSpread)) * 0.70;
+          relaxedCands.push({ fi, dir, score: sc });
+        }
+      } else if (trLift > 0.005 && trSpread > 0.015 && vaSpread > 0) {
+        const sc =
+          (Math.sqrt(Math.max(0.00001, trLift * Math.max(0.001, vaLift))) +
+            0.25 * Math.sqrt(Math.max(0.00001, trSpread * vaSpread))) *
+          0.50;
         relaxedCands.push({ fi, dir, score: sc });
       }
     }
@@ -1282,16 +1303,18 @@ function trainTailLogPfCore(
     }
   }
   // Small-dataset graceful fallback so 1h/4h or short datasets never end up empty
-  if (chosen.length < 4) {
+  if (chosen.length < 5) {
     for (const c of [...strictCands, ...relaxedCands]) {
-      if (chosen.length >= 6) break;
+      if (chosen.length >= 7) break;
       if (chosen.some((ch) => ch.fi === c.fi)) continue;
-      chosen.push(c);
+      if (!chosen.some((ch) => Math.abs(calcFeatCorr(train, c.fi, ch.fi)) > corrCap + 0.08)) {
+        chosen.push(c);
+      }
     }
   }
 
   const sumScore = chosen.reduce((a, b) => a + b.score, 0) || 1;
-  const leafPrior = Math.max(8, Math.min(45, lambda / 14));
+  const leafPrior = Math.max(10, Math.min(45, lambda / 10));
   const safeLr = lr > 1e-6 ? lr : 1.0;
   const quantiles = [0.12, 0.25, 0.40, 0.55, 0.70, 0.85, 0.92];
 
@@ -1315,8 +1338,12 @@ function trainTailLogPfCore(
 
     for (let ti = 0; ti < thrs.length; ti++) {
       const thr = thrs[ti];
-      const lvRaw = weightedLogMetric(train, wTr, (s) => (fi < s.features.length ? s.features[fi] : 0) <= thr, leafPrior) - baseLogTr;
-      const rvRaw = weightedLogMetric(train, wTr, (s) => (fi < s.features.length ? s.features[fi] : 0) > thr, leafPrior) - baseLogTr;
+      const lvRaw =
+        weightedSortinoMetric(train, wTr, (s) => (fi < s.features.length ? s.features[fi] : 0) <= thr, leafPrior, objective) -
+        baseTr;
+      const rvRaw =
+        weightedSortinoMetric(train, wTr, (s) => (fi < s.features.length ? s.features[fi] : 0) > thr, leafPrior, objective) -
+        baseTr;
       const lv = lvRaw * fw;
       const rv = rvRaw * fw;
       if ((rv - lv) * ch.dir > 0) {
@@ -1335,7 +1362,7 @@ function trainTailLogPfCore(
   }
 
   return {
-    baseScore: baseLogTr,
+    baseScore: baseTr,
     trees,
     featGain,
   };
@@ -1402,30 +1429,126 @@ export function trainZigZagMlModel(
 
   const lr = 1.0;
   const maxDepth = 1;
-  const lambda = options.l2Lambda ?? 210;
-  const topPercent = options.topPercent ?? 5.0;
+  const lambda = options.l2Lambda ?? 220;
+  const topPercent = options.topPercent ?? 4.5;
   const objective = options.objective ?? 'expected_r';
-  const targetRR = options.targetRR ?? (options.slAtrMult > 0 ? options.tpAtrMult / options.slAtrMult : 1.60);
+  const targetRR = options.targetRR ?? (options.slAtrMult > 0 ? options.tpAtrMult / options.slAtrMult : 1.80);
   const beTriggerR = options.beTriggerR ?? 0.75;
   const beLockR = options.beLockR ?? 0.25;
   const isLogLoss = objective === 'win_prob';
 
-  // v11 Joint Direction-Normalized Tail-LogPF Architecture:
-  // All 58 structural/volume/momentum features are already normalized relative to trade direction,
-  // so joint training doubles statistical power, halves variance, and eliminates blow-off inversions
-  // while ranking Long & Short setups on one unified calibrated log-PF conviction scale.
-  const coreRes = trainTailLogPfCore(train, val, {
-    lr,
-    lambda,
-    objective,
-    maxFeatures: 12,
-    corrCap: 0.60,
-    tailFrac: 0.15,
-  });
+  // v12 Dual-Side Downside-Sortino Architecture with Adaptive Validation-Sortino Side Balance:
+  // Longs (capitulation dumps) and Shorts (exhausted rally rejections) exhibit asymmetric volatility
+  // & trend-slope physics (e.g., atr_expansion helps Long V-bottoms while ema200_slope_dir protects
+  // Shorts from parabolic pumps). Fitting dedicated monotonic Sortino cores routed cleanly via f[34]
+  // with Validation-Sortino side calibration maximizes Sharpe, Sortino, R-Squared, Skewness & Ulcer.
+  const trainL = train.filter((s) => s.side === 1);
+  const valL = val.filter((s) => s.side === 1);
+  const trainS = train.filter((s) => s.side === -1);
+  const valS = val.filter((s) => s.side === -1);
 
-  const finalBaseScore = coreRes.baseScore;
-  const finalTrees = coreRes.trees;
-  const finalFeatGain = coreRes.featGain;
+  let finalBaseScore = 0;
+  let finalTrees: MlTreeNode[] = [];
+  const finalFeatGain = new Float64Array(ML_NUM_FEATURES);
+  let scoreThreshold = 0;
+
+  const evalCore = (core: SingleSideCoreResult, x: Float32Array): number => {
+    let s = core.baseScore;
+    for (let i = 0; i < core.trees.length; i++) s += lr * predictTreeScore(core.trees[i], x);
+    return s;
+  };
+
+  if (sideFilter === 'BOTH' && trainL.length >= 50 && valL.length >= 15 && trainS.length >= 50 && valS.length >= 15) {
+    const longCore = trainSortinoSideCore(trainL, valL, {
+      lr,
+      lambda,
+      objective,
+      maxFeatures: 10,
+      corrCap: 0.55,
+      tailFrac: 0.15,
+    });
+    const shortCore = trainSortinoSideCore(trainS, valS, {
+      lr,
+      lambda,
+      objective,
+      maxFeatures: 10,
+      corrCap: 0.55,
+      tailFrac: 0.15,
+    });
+
+    // Adaptive Validation-Sortino Side Balance (strictly zero OOS leakage):
+    // Tightens the weaker side's top-quantile smoothly within [0.55x .. 1.0x] of topPercent
+    const wVaL = buildHourClusterWeights(valL);
+    const wVaS = buildHourClusterWeights(valS);
+    const rawVaL = valL.map((s) => evalCore(longCore, s.features));
+    const rawVaS = valS.map((s) => evalCore(shortCore, s.features));
+    const sortedVaL = [...rawVaL].sort((a, b) => b - a);
+    const sortedVaS = [...rawVaS].sort((a, b) => b - a);
+
+    const baseCutL = sortedVaL[Math.max(0, Math.min(sortedVaL.length - 1, Math.floor((sortedVaL.length * topPercent) / 100)))] ?? 0;
+    const baseCutS = sortedVaS[Math.max(0, Math.min(sortedVaS.length - 1, Math.floor((sortedVaS.length * topPercent) / 100)))] ?? 0;
+    const vsL = weightedSortinoMetric(valL, wVaL, (s) => evalCore(longCore, s.features) >= baseCutL, 5, objective);
+    const vsS = weightedSortinoMetric(valS, wVaS, (s) => evalCore(shortCore, s.features) >= baseCutS, 5, objective);
+
+    const bestVs = Math.max(vsL, vsS, 0.1);
+    const ratioL = Math.max(0.55, Math.min(1.0, (vsL + 0.15) / (bestVs + 0.15)));
+    const ratioS = Math.max(0.55, Math.min(1.0, (vsS + 0.15) / (bestVs + 0.15)));
+
+    const pctL = topPercent * ratioL;
+    const pctS = topPercent * ratioS;
+    const thL = sortedVaL[Math.max(0, Math.min(sortedVaL.length - 1, Math.floor((sortedVaL.length * pctL) / 100)))] ?? 0;
+    const thS = sortedVaS[Math.max(0, Math.min(sortedVaS.length - 1, Math.floor((sortedVaS.length * pctS) / 100)))] ?? 0;
+
+    // Align Long and Short ensembles onto one unified margin scale where score >= 0 triggers entry
+    finalBaseScore = 0;
+    const zeroLeaf: MlTreeNode = { isLeaf: true, v: 0 };
+    finalTrees.push({
+      isLeaf: false,
+      v: 0,
+      f: 34,
+      th: 0.5,
+      l: { isLeaf: true, v: Number((shortCore.baseScore - thS).toFixed(5)) },
+      r: { isLeaf: true, v: Number((longCore.baseScore - thL).toFixed(5)) },
+    });
+
+    const maxLen = Math.max(longCore.trees.length, shortCore.trees.length);
+    for (let i = 0; i < maxLen; i++) {
+      finalTrees.push({
+        isLeaf: false,
+        v: 0,
+        f: 34,
+        th: 0.5,
+        l: shortCore.trees[i] ?? zeroLeaf,
+        r: longCore.trees[i] ?? zeroLeaf,
+      });
+    }
+
+    for (let fi = 0; fi < ML_NUM_FEATURES; fi++) {
+      finalFeatGain[fi] = Number((longCore.featGain[fi] + shortCore.featGain[fi]).toFixed(4));
+    }
+    scoreThreshold = isLogLoss ? 0.5 : 0;
+  } else {
+    const coreRes = trainSortinoSideCore(train, val, {
+      lr,
+      lambda,
+      objective,
+      maxFeatures: 10,
+      corrCap: 0.55,
+      tailFrac: 0.15,
+    });
+    finalBaseScore = coreRes.baseScore;
+    finalTrees = coreRes.trees;
+    for (let fi = 0; fi < ML_NUM_FEATURES; fi++) finalFeatGain[fi] = coreRes.featGain[fi];
+
+    const predictSingle = (x: Float32Array) => {
+      let s = finalBaseScore;
+      for (let i = 0; i < finalTrees.length; i++) s += lr * predictTreeScore(finalTrees[i], x);
+      return isLogLoss ? 1 / (1 + Math.exp(-Math.max(-15, Math.min(15, s)))) : s;
+    };
+    const valScores = val.map((s) => predictSingle(s.features)).sort((a, b) => b - a);
+    const cutIdx = Math.max(0, Math.min(valScores.length - 1, Math.floor((valScores.length * topPercent) / 100)));
+    scoreThreshold = Math.floor((valScores[cutIdx] ?? 0.05) * 1e5) / 1e5;
+  }
 
   const predictLocal = (x: Float32Array) => {
     let s = finalBaseScore;
@@ -1435,10 +1558,6 @@ export function trainZigZagMlModel(
     }
     return s;
   };
-
-  const valScores = val.map((s) => predictLocal(s.features)).sort((a, b) => b - a);
-  const cutIdx = Math.max(0, Math.min(valScores.length - 1, Math.floor((valScores.length * topPercent) / 100)));
-  const scoreThreshold = Math.floor((valScores[cutIdx] ?? 0.05) * 1e5) / 1e5;
 
   const valScored = val.map((s) => ({ ...s, score: predictLocal(s.features) }));
   const selTr = train.map((s) => ({ ...s, score: predictLocal(s.features) })).filter((s) => s.score >= scoreThreshold);
@@ -1487,25 +1606,25 @@ export function trainZigZagMlModel(
   return {
     id: `ml_zz_${Date.now()}`,
     name: options.modelName,
-    version: 11,
+    version: 12,
     exchange: options.exchange,
     timeframe: options.timeframe,
     datasetId: options.datasetId,
     createdAt: new Date().toISOString(),
     zigzagParams: options.zigzagParams,
     slAtrMult: options.slAtrMult,
-    minSlPct: options.minSlPct ?? 5.5,
+    minSlPct: options.minSlPct ?? 4.5,
     tpAtrMult: options.tpAtrMult,
     targetRR: Number(targetRR.toFixed(2)),
     useAceLiquidityTarget: Boolean(options.useAceLiquidityTarget),
-    acePivotLookbackCandles: options.acePivotLookbackCandles ?? 300,
-    aceMinRR: options.aceMinRR ?? 1.1,
-    aceMaxRR: options.aceMaxRR ?? 2.5,
+    acePivotLookbackCandles: options.acePivotLookbackCandles ?? 360,
+    aceMinRR: options.aceMinRR ?? 1.3,
+    aceMaxRR: options.aceMaxRR ?? 2.8,
     beTriggerR: Number(beTriggerR.toFixed(2)),
     beLockR: Number(beLockR.toFixed(2)),
     timeStopCandles: options.timeStopCandles,
     minAtrPct: options.minAtrPct,
-    minStretchPct: options.minStretchPct ?? 4.75,
+    minStretchPct: options.minStretchPct ?? 4.0,
     baseScore: Number(finalBaseScore.toFixed(5)),
     learningRate: lr,
     maxDepth,

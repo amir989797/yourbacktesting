@@ -34,7 +34,6 @@ import {
 } from './src/utils/zigzagMlEngine';
 import {
   PRETRAINED_XT_5M_ML_MODEL,
-  PRETRAINED_XT_5M_ML_MODEL_V11,
   PRETRAINED_ML_MODELS,
 } from './src/utils/pretrainedZigZagMlModel';
 import {
@@ -11068,274 +11067,413 @@ async function runServerScannerCycle(forceAllTimeframes: boolean = false) {
               continue;
             }
 
-            // Adjust leverage on XT first
+            // Guard against extreme adverse funding traps (e.g. 1h funding intervals draining -0.5%..-2%/hr against a SHORT)
             try {
-              await requestXtApi('POST', '/future/user/v1/position/adjust-leverage', 'application/json', {
-                symbol: xtSymbol,
-                leverage: chosen.maxLeverage,
-                positionSide: chosen.posSide,
-              });
-            } catch {}
-
-            let validTriggerProfitPrice: number | undefined = undefined;
-            let validTriggerStopPrice: number | undefined = undefined;
-
-            if (chosen.posSide === 'LONG') {
-              const tpFloor = isLimitOrderSignal ? execEntryPrice : Math.max(livePrice, execEntryPrice);
-              if (finalTakeProfit > tpFloor) validTriggerProfitPrice = finalTakeProfit;
-              if (finalStopLoss < Math.min(livePrice, execEntryPrice) && finalStopLoss > 0) validTriggerStopPrice = finalStopLoss;
-            } else {
-              const tpCeil = isLimitOrderSignal ? execEntryPrice : Math.min(livePrice, execEntryPrice);
-              if (finalTakeProfit < tpCeil && finalTakeProfit > 0) validTriggerProfitPrice = finalTakeProfit;
-              if (finalStopLoss > Math.max(livePrice, execEntryPrice)) validTriggerStopPrice = finalStopLoss;
-            }
-
-            if (!validTriggerStopPrice) {
-              if (isSinglePositionMode) isPlacingGlobalOrder = false;
-              addServerScannerLog('warning', `⛔ رد سیگنال ${chosen.symbol.toUpperCase()} [${currentTf}]: تریگر استاپ معتبر نبود (جلوگیری از سفارش بدون SL).`, chosen.symbol, currentTf);
-              continue;
-            }
-
-            const orderPayload: any = {
-              symbol: xtSymbol,
-              orderSide: chosen.side,
-              orderType: isLimitOrderSignal ? 'LIMIT' : 'MARKET',
-              positionSide: chosen.posSide,
-              origQty: orderQty,
-              triggerStopPrice: validTriggerStopPrice,
-            };
-            if (isLimitOrderSignal) {
-              orderPayload.price = targetLimitPrice;
-              orderPayload.timeInForce = 'GTC';
-            }
-            if (validTriggerProfitPrice) orderPayload.triggerProfitPrice = validTriggerProfitPrice;
-
-            const activeMlAtOrder = cfg.strategyId === 'strategy_4_ml_zigzag' ? getActiveMlModel() : null;
-            const mlSnapshot = activeMlAtOrder
-              ? {
-                  modelId: activeMlAtOrder.id,
-                  modelName: activeMlAtOrder.name,
-                  version: activeMlAtOrder.version,
-                  timeStopCandles: activeMlAtOrder.timeStopCandles || 144,
-                  beTriggerR: activeMlAtOrder.beTriggerR ?? 0,
-                  beLockR: activeMlAtOrder.beLockR ?? 0,
-                  targetRR: effectiveOrderRR,
-                  minSlPct: activeMlAtOrder.minSlPct ?? 3.0,
-                  useAceLiquidityTarget: isAcePivotTarget,
-                  aceTargetLabel: isAcePivotTarget ? chosen.aceTargetLabel : undefined,
-                  aceTargetPrice: isAcePivotTarget ? finalTakeProfit : undefined,
-                }
-              : null;
-
-            const execRecord: any = {
-              id: `exec_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-              timestamp: Date.now(),
-              time: new Date().toISOString(),
-              timeFa: new Date().toLocaleTimeString('fa-IR'),
-              symbol: xtSymbol,
-              timeframe: currentTf,
-              strategyName: cfg.strategyId,
-              mlSnapshot,
-              side: chosen.side,
-              posSide: chosen.posSide,
-              orderType: orderPayload.orderType,
-              contractQty: orderQty,
-              contractSize: xtSizing.contractSize,
-              coinQty: xtSizing.effectiveCoinQty,
-              nominalUsdt: xtSizing.nominalUsdt,
-              curPrice: execEntryPrice,
-              stopLoss: finalStopLoss,
-              takeProfit: finalTakeProfit,
-              riskReward: effectiveOrderRR,
-              targetRiskUsdt,
-              actualLossAtSL: xtSizing.actualLossAtSL,
-              positionToRiskRatio: parseFloat(livePosToRisk.toFixed(2)),
-              payload: orderPayload,
-            };
-
-            try {
-              const orderRes = await requestXtApi('POST', '/future/trade/v1/order/create', 'application/json', orderPayload);
-
-              if (orderRes && orderRes.returnCode !== 0 && (orderPayload.triggerProfitPrice || orderPayload.triggerStopPrice)) {
-                const errMsg = (orderRes.msgInfo || orderRes.msg || '').toLowerCase();
-                if (errMsg.includes('triger') || errMsg.includes('trigger') || errMsg.includes('stop') || errMsg.includes('price')) {
-                  addServerScannerLog('warning', `⛔ صرافی XT قیمت تریگر استاپ/تارگت را رد کرد (${errMsg}). برای حفظ حد ضرر، سفارش بدون SL ارسال نشد.`, chosen.symbol, currentTf);
+              const frCtrl = new AbortController();
+              const frTimer = setTimeout(() => frCtrl.abort(), 2500);
+              const frRes = await fetch(`https://${XT_FAPI_HOST}/future/market/v1/public/q/funding-rate?symbol=${xtSymbol}`, { signal: frCtrl.signal });
+              clearTimeout(frTimer);
+              const frData: any = await frRes.json().catch(() => null);
+              const frRaw = Number(frData?.result?.fundingRate);
+              const frIntervalH = Math.max(1, Number(frData?.result?.collectionInternal || 8));
+              if (Number.isFinite(frRaw) && frRaw !== 0) {
+                const adverseRate = chosen.posSide === 'SHORT'
+                  ? (frRaw < 0 ? Math.abs(frRaw) : 0)
+                  : (frRaw > 0 ? frRaw : 0);
+                if (adverseRate > 0) {
+                  const adverseRatePer8h = adverseRate * (8 / frIntervalH);
+                  const estFunding8hUsdt = xtSizing.nominalUsdt * adverseRatePer8h;
+                  if (adverseRatePer8h >= 0.004 || (targetRiskUsdt > 0 && estFunding8hUsdt > targetRiskUsdt * 0.15)) {
+                    if (isSinglePositionMode) isPlacingGlobalOrder = false;
+                    addServerScannerLog(
+                      'warning',
+                      `⛔ رد سیگنال ${chosen.symbol.toUpperCase()} [${currentTf}] به دلیل فاندینگ‌ریت سنگین علیه جهت ${chosen.posSide}: نرخ ${(frRaw * 100).toFixed(3)}% هر ${frIntervalH} ساعت (~$${estFunding8hUsdt.toFixed(2)} در ۸ ساعت > سقف مجاز ریسک فاندینگ).`,
+                      chosen.symbol,
+                      currentTf
+                    );
+                    continue;
+                  }
                 }
               }
+            } catch {}
 
-              execRecord.response = orderRes;
+            // Cross-instance distributed lock + fresh pre-order duplicate guard (prevents 2 server instances from double-entering the same trade)
+            let orderLockClient: any = null;
+            let hasOrderAdvisoryLock = false;
+            const ORDER_LOCK_KEY = 748291041;
+            try {
+              try {
+                const dbReadyForLock = await ensureDatabaseInitialized();
+                if (dbReadyForLock.success) {
+                  orderLockClient = await pool.connect();
+                  for (let lockTry = 0; lockTry < 8; lockTry++) {
+                    const lr = await orderLockClient.query(`SELECT pg_try_advisory_lock($1) AS locked`, [ORDER_LOCK_KEY]);
+                    if (lr?.rows?.[0]?.locked) {
+                      hasOrderAdvisoryLock = true;
+                      break;
+                    }
+                    await sleep(450);
+                  }
+                  if (!hasOrderAdvisoryLock) {
+                    if (isSinglePositionMode) isPlacingGlobalOrder = false;
+                    addServerScannerLog(
+                      'warning',
+                      `🔒 رد سیگنال ${chosen.symbol.toUpperCase()} [${currentTf}]: یک نمونه دیگر از سرور در حال ثبت سفارش همزمان است (قفل ضدسفارش تکراری).`,
+                      chosen.symbol,
+                      currentTf
+                    );
+                    continue;
+                  }
+                }
+              } catch {}
 
-              const errMsg = (orderRes?.msgInfo || orderRes?.msg || orderRes?.error?.msg || '').toLowerCase();
-              const isOpenApiError = errMsg.includes('openapi') || errMsg.includes('not support') || errMsg.includes('trading pair') || orderRes?.returnCode === 10005 || orderRes?.returnCode === 10004;
+              // Fresh real-time verification on XT exchange & PostgreSQL immediately before order creation
+              let blockedByDuplicate = false;
+              let duplicateReason = '';
+              try {
+                const freshPosRes = await requestXtApi('GET', '/future/user/v1/position/list', 'application/x-www-form-urlencoded');
+                const freshRawList = Array.isArray(freshPosRes?.result)
+                  ? freshPosRes.result
+                  : (Array.isArray(freshPosRes?.result?.items) ? freshPosRes.result.items : []);
+                const freshOpenXt = freshRawList.filter(
+                  (p: any) => parsePositiveNum(p.positionSize, p.holdAmount, p.availableCloseSize, p.amount) > 0
+                );
+                const sameSymOpen = freshOpenXt.find(
+                  (p: any) => String(p.symbol || '').toLowerCase().replace(/[-_]/g, '') === cleanSymNorm
+                );
+                if (sameSymOpen) {
+                  blockedByDuplicate = true;
+                  duplicateReason = `پوزیشن باز ${xtSymbol.toUpperCase()} همین الان در صرافی XT وجود دارد (جلوگیری از دو برابر شدن حجم).`;
+                } else if (isSinglePositionMode && freshOpenXt.length > 0) {
+                  blockedByDuplicate = true;
+                  const openSyms = freshOpenXt.map((p: any) => String(p.symbol || '').toUpperCase()).join('، ');
+                  duplicateReason = `حالت تک‌پوزیشن فعال است و هم‌اکنون پوزیشن باز (${openSyms}) در صرافی XT ثبت شده است.`;
+                }
+              } catch {}
 
-              if (orderRes && orderRes.returnCode !== 0 && isOpenApiError) {
-                if (isSinglePositionMode) isPlacingGlobalOrder = false;
-                unsupportedOpenApiXtSymbols.add(xtSymbol);
-                serverScannerState.executionLogs = [execRecord, ...serverScannerState.executionLogs].slice(0, 100);
+              if (!blockedByDuplicate && orderLockClient) {
+                try {
+                  const recentDbRes = await orderLockClient.query(
+                    `SELECT id, symbol, timeframe, status, created_at
+                     FROM live_trades
+                     WHERE exchange = 'xt'
+                       AND (status = 'ACTIVE' OR created_at >= NOW() - INTERVAL '120 seconds')
+                     ORDER BY created_at DESC
+                     LIMIT 25`
+                  );
+                  const recentRows = recentDbRes?.rows || [];
+                  const sameSymDb = recentRows.find(
+                    (r: any) => String(r.symbol || '').toLowerCase().replace(/[-_]/g, '') === cleanSymNorm
+                  );
+                  if (sameSymDb) {
+                    blockedByDuplicate = true;
+                    duplicateReason = `سفارش اخیر/فعال برای ${xtSymbol.toUpperCase()} قبلاً در دیتابیس ثبت شده است (${sameSymDb.id}).`;
+                  } else if (isSinglePositionMode && recentRows.length > 0) {
+                    blockedByDuplicate = true;
+                    duplicateReason = `در حالت تک‌پوزیشن، سفارش اخیر/فعال (${String(recentRows[0].symbol || '').toUpperCase()}) همین الان توسط نمونه دیگری ثبت شده است.`;
+                  } else if (!allowMultiplePerTimeframe && recentRows.some((r: any) => r.status === 'ACTIVE' && r.timeframe === currentTf)) {
+                    blockedByDuplicate = true;
+                    duplicateReason = `تایم‌فریم ${currentTf} هم‌اکنون دارای معامله فعال در دیتابیس است.`;
+                  }
+                } catch {}
+              }
+
+              if (blockedByDuplicate) {
+                if (isSinglePositionMode) {
+                  isGlobalPositionSlotTaken = true;
+                  isPlacingGlobalOrder = false;
+                }
+                activePositionSymbols.add(cleanSymNorm);
                 addServerScannerLog(
                   'warning',
-                  `⚠️ جفت‌ارز ${chosen.symbol.toUpperCase()} در صرافی XT برای معاملات خودکار API فعال نیست. انتقال به لیست سیاه و سوئیچ به سیگنال بعدی...`,
+                  `⛔ جلوگیری از سفارش تکراری ${chosen.symbol.toUpperCase()} [${currentTf}]: ${duplicateReason}`,
                   chosen.symbol,
                   currentTf
                 );
+                if (isSinglePositionMode) break;
                 continue;
               }
 
-              if (orderRes && orderRes.returnCode === 0) {
-                const orderId = orderRes.result?.orderId || (typeof orderRes.result === 'string' || typeof orderRes.result === 'number' ? String(orderRes.result) : 'ثبت شد');
-                let recordedEntryPrice = execEntryPrice;
-                let recordedTakeProfit = finalTakeProfit;
-                let recordedRR = effectiveOrderRR;
+              // Adjust leverage on XT first
+              try {
+                await requestXtApi('POST', '/future/user/v1/position/adjust-leverage', 'application/json', {
+                  symbol: xtSymbol,
+                  leverage: chosen.maxLeverage,
+                  positionSide: chosen.posSide,
+                });
+              } catch {}
 
-                // Post-fill precision sync for MARKET orders:
-                // - Fixed R:R (v10 / fallback): adjust TP on XT if actual fill price drifted due to spread/slippage
-                // - Structural A/C/E Liquidity Pivot (v11): keep TP pinned at exact pivot price and calibrate realized R:R for Breakeven Guardian
-                if (!isLimitOrderSignal) {
-                  try {
-                    await sleep(450);
-                    const [posCheckRes, profitCheckRes] = await Promise.all([
-                      requestXtApi('GET', '/future/user/v1/position/list', 'application/x-www-form-urlencoded', { symbol: xtSymbol }).catch(() => null),
-                      requestXtApi('GET', '/future/trade/v1/entrust/profit-list', 'application/x-www-form-urlencoded', { ps: '20', symbol: xtSymbol }).catch(() => null),
-                    ]);
-                    const posItems = Array.isArray(posCheckRes?.result) ? posCheckRes.result : [];
-                    const openPos = posItems.find(
-                      (p: any) =>
-                        p.symbol === xtSymbol &&
-                        p.positionSide === chosen.posSide &&
-                        parsePositiveNum(p.positionSize, p.holdAmount, p.availableCloseSize, p.amount) > 0
-                    );
-                    const actualFillEntry = openPos ? parseFloat(openPos.entryPrice || openPos.openPrice || '0') : 0;
-                    if (actualFillEntry > 0) {
-                      recordedEntryPrice = actualFillEntry;
-                      execRecord.curPrice = actualFillEntry;
-                    }
-                    if (
-                      validTriggerProfitPrice &&
-                      actualFillEntry > 0 &&
-                      (chosen.posSide === 'LONG' ? actualFillEntry > finalStopLoss : actualFillEntry < finalStopLoss)
-                    ) {
-                      const actualSlDist = Math.abs(actualFillEntry - finalStopLoss);
-                      if (isAcePivotTarget) {
-                        // Keep structural A/C/E liquidity pivot TP untouched; update recorded R:R from actual fill price so Breakeven Guardian stays exact
-                        if (actualSlDist > 0) {
-                          const realizedAceRR = Number((Math.abs(recordedTakeProfit - actualFillEntry) / actualSlDist).toFixed(4));
-                          if (realizedAceRR > 0) {
-                            recordedRR = realizedAceRR;
-                            execRecord.riskReward = realizedAceRR;
-                            if (mlSnapshot) mlSnapshot.targetRR = realizedAceRR;
+              let validTriggerProfitPrice: number | undefined = undefined;
+              let validTriggerStopPrice: number | undefined = undefined;
+
+              if (chosen.posSide === 'LONG') {
+                const tpFloor = isLimitOrderSignal ? execEntryPrice : Math.max(livePrice, execEntryPrice);
+                if (finalTakeProfit > tpFloor) validTriggerProfitPrice = finalTakeProfit;
+                if (finalStopLoss < Math.min(livePrice, execEntryPrice) && finalStopLoss > 0) validTriggerStopPrice = finalStopLoss;
+              } else {
+                const tpCeil = isLimitOrderSignal ? execEntryPrice : Math.min(livePrice, execEntryPrice);
+                if (finalTakeProfit < tpCeil && finalTakeProfit > 0) validTriggerProfitPrice = finalTakeProfit;
+                if (finalStopLoss > Math.max(livePrice, execEntryPrice)) validTriggerStopPrice = finalStopLoss;
+              }
+
+              if (!validTriggerStopPrice) {
+                if (isSinglePositionMode) isPlacingGlobalOrder = false;
+                addServerScannerLog('warning', `⛔ رد سیگنال ${chosen.symbol.toUpperCase()} [${currentTf}]: تریگر استاپ معتبر نبود (جلوگیری از سفارش بدون SL).`, chosen.symbol, currentTf);
+                continue;
+              }
+
+              const orderPayload: any = {
+                symbol: xtSymbol,
+                orderSide: chosen.side,
+                orderType: isLimitOrderSignal ? 'LIMIT' : 'MARKET',
+                positionSide: chosen.posSide,
+                origQty: orderQty,
+                triggerStopPrice: validTriggerStopPrice,
+              };
+              if (isLimitOrderSignal) {
+                orderPayload.price = targetLimitPrice;
+                orderPayload.timeInForce = 'GTC';
+              }
+              if (validTriggerProfitPrice) orderPayload.triggerProfitPrice = validTriggerProfitPrice;
+
+              const activeMlAtOrder = cfg.strategyId === 'strategy_4_ml_zigzag' ? getActiveMlModel() : null;
+              const mlSnapshot = activeMlAtOrder
+                ? {
+                    modelId: activeMlAtOrder.id,
+                    modelName: activeMlAtOrder.name,
+                    version: activeMlAtOrder.version,
+                    timeStopCandles: activeMlAtOrder.timeStopCandles || 144,
+                    beTriggerR: activeMlAtOrder.beTriggerR ?? 0,
+                    beLockR: activeMlAtOrder.beLockR ?? 0,
+                    targetRR: effectiveOrderRR,
+                    minSlPct: activeMlAtOrder.minSlPct ?? 3.0,
+                    useAceLiquidityTarget: isAcePivotTarget,
+                    aceTargetLabel: isAcePivotTarget ? chosen.aceTargetLabel : undefined,
+                    aceTargetPrice: isAcePivotTarget ? finalTakeProfit : undefined,
+                  }
+                : null;
+
+              const execRecord: any = {
+                id: `exec_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                timestamp: Date.now(),
+                time: new Date().toISOString(),
+                timeFa: new Date().toLocaleTimeString('fa-IR'),
+                symbol: xtSymbol,
+                timeframe: currentTf,
+                strategyName: cfg.strategyId,
+                mlSnapshot,
+                side: chosen.side,
+                posSide: chosen.posSide,
+                orderType: orderPayload.orderType,
+                contractQty: orderQty,
+                contractSize: xtSizing.contractSize,
+                coinQty: xtSizing.effectiveCoinQty,
+                nominalUsdt: xtSizing.nominalUsdt,
+                curPrice: execEntryPrice,
+                stopLoss: finalStopLoss,
+                takeProfit: finalTakeProfit,
+                riskReward: effectiveOrderRR,
+                targetRiskUsdt,
+                actualLossAtSL: xtSizing.actualLossAtSL,
+                positionToRiskRatio: parseFloat(livePosToRisk.toFixed(2)),
+                payload: orderPayload,
+              };
+
+              try {
+                const orderRes = await requestXtApi('POST', '/future/trade/v1/order/create', 'application/json', orderPayload);
+
+                if (orderRes && orderRes.returnCode !== 0 && (orderPayload.triggerProfitPrice || orderPayload.triggerStopPrice)) {
+                  const errMsg = (orderRes.msgInfo || orderRes.msg || '').toLowerCase();
+                  if (errMsg.includes('triger') || errMsg.includes('trigger') || errMsg.includes('stop') || errMsg.includes('price')) {
+                    addServerScannerLog('warning', `⛔ صرافی XT قیمت تریگر استاپ/تارگت را رد کرد (${errMsg}). برای حفظ حد ضرر، سفارش بدون SL ارسال نشد.`, chosen.symbol, currentTf);
+                  }
+                }
+
+                execRecord.response = orderRes;
+
+                const errMsg = (orderRes?.msgInfo || orderRes?.msg || orderRes?.error?.msg || '').toLowerCase();
+                const isOpenApiError = errMsg.includes('openapi') || errMsg.includes('not support') || errMsg.includes('trading pair') || orderRes?.returnCode === 10005 || orderRes?.returnCode === 10004;
+
+                if (orderRes && orderRes.returnCode !== 0 && isOpenApiError) {
+                  if (isSinglePositionMode) isPlacingGlobalOrder = false;
+                  unsupportedOpenApiXtSymbols.add(xtSymbol);
+                  serverScannerState.executionLogs = [execRecord, ...serverScannerState.executionLogs].slice(0, 100);
+                  addServerScannerLog(
+                    'warning',
+                    `⚠️ جفت‌ارز ${chosen.symbol.toUpperCase()} در صرافی XT برای معاملات خودکار API فعال نیست. انتقال به لیست سیاه و سوئیچ به سیگنال بعدی...`,
+                    chosen.symbol,
+                    currentTf
+                  );
+                  continue;
+                }
+
+                if (orderRes && orderRes.returnCode === 0) {
+                  const orderId = orderRes.result?.orderId || (typeof orderRes.result === 'string' || typeof orderRes.result === 'number' ? String(orderRes.result) : 'ثبت شد');
+                  let recordedEntryPrice = execEntryPrice;
+                  let recordedTakeProfit = finalTakeProfit;
+                  let recordedRR = effectiveOrderRR;
+
+                  // Post-fill precision sync for MARKET orders:
+                  // - Fixed R:R (v10 / fallback): adjust TP on XT if actual fill price drifted due to spread/slippage
+                  // - Structural A/C/E Liquidity Pivot (v11/v12): keep TP pinned at exact pivot price and calibrate realized R:R for Breakeven Guardian
+                  if (!isLimitOrderSignal) {
+                    try {
+                      await sleep(450);
+                      const [posCheckRes, profitCheckRes] = await Promise.all([
+                        requestXtApi('GET', '/future/user/v1/position/list', 'application/x-www-form-urlencoded', { symbol: xtSymbol }).catch(() => null),
+                        requestXtApi('GET', '/future/trade/v1/entrust/profit-list', 'application/x-www-form-urlencoded', { ps: '20', symbol: xtSymbol }).catch(() => null),
+                      ]);
+                      const posItems = Array.isArray(posCheckRes?.result) ? posCheckRes.result : [];
+                      const openPos = posItems.find(
+                        (p: any) =>
+                          p.symbol === xtSymbol &&
+                          p.positionSide === chosen.posSide &&
+                          parsePositiveNum(p.positionSize, p.holdAmount, p.availableCloseSize, p.amount) > 0
+                      );
+                      const actualFillEntry = openPos ? parseFloat(openPos.entryPrice || openPos.openPrice || '0') : 0;
+                      if (actualFillEntry > 0) {
+                        recordedEntryPrice = actualFillEntry;
+                        execRecord.curPrice = actualFillEntry;
+                      }
+                      if (
+                        validTriggerProfitPrice &&
+                        actualFillEntry > 0 &&
+                        (chosen.posSide === 'LONG' ? actualFillEntry > finalStopLoss : actualFillEntry < finalStopLoss)
+                      ) {
+                        const actualSlDist = Math.abs(actualFillEntry - finalStopLoss);
+                        if (isAcePivotTarget) {
+                          // Keep structural A/C/E liquidity pivot TP untouched; update recorded R:R from actual fill price so Breakeven Guardian stays exact
+                          if (actualSlDist > 0) {
+                            const realizedAceRR = Number((Math.abs(recordedTakeProfit - actualFillEntry) / actualSlDist).toFixed(4));
+                            if (realizedAceRR > 0) {
+                              recordedRR = realizedAceRR;
+                              execRecord.riskReward = realizedAceRR;
+                              if (mlSnapshot) mlSnapshot.targetRR = realizedAceRR;
+                            }
                           }
-                        }
-                      } else {
-                        const syncedTp = quantizeXtPrice(
-                          chosen.posSide === 'LONG'
-                            ? actualFillEntry + actualSlDist * targetRR
-                            : actualFillEntry - actualSlDist * targetRR,
-                          symMeta
-                        );
-                        const isTpValid = chosen.posSide === 'LONG' ? syncedTp > actualFillEntry : syncedTp < actualFillEntry;
-                        if (isTpValid && Math.abs(syncedTp - finalTakeProfit) > 0) {
-                          const profItems = Array.isArray(profitCheckRes?.result?.items) ? profitCheckRes.result.items : [];
-                          const activeProfit = profItems.find(
-                            (p: any) =>
-                              p.symbol === xtSymbol &&
-                              p.positionSide === chosen.posSide &&
-                              p.state !== 'PLATFORM_REVOCATION' &&
-                              p.state !== 'TRIGGERED' &&
-                              p.state !== 'CANCELED' &&
-                              p.state !== 'REVOKED'
+                        } else {
+                          const syncedTp = quantizeXtPrice(
+                            chosen.posSide === 'LONG'
+                              ? actualFillEntry + actualSlDist * targetRR
+                              : actualFillEntry - actualSlDist * targetRR,
+                            symMeta
                           );
-                          if (activeProfit?.profitId) {
-                            const updRes = await requestXtApi('POST', '/future/trade/v1/entrust/update-profit-stop', 'application/json', {
-                              profitId: activeProfit.profitId,
-                              triggerProfitPrice: syncedTp,
-                              triggerStopPrice: finalStopLoss,
-                            });
-                            if (updRes && updRes.returnCode === 0) {
-                              recordedTakeProfit = syncedTp;
-                              recordedRR = targetRR;
-                              execRecord.takeProfit = syncedTp;
-                              execRecord.riskReward = targetRR;
-                              if (mlSnapshot) mlSnapshot.targetRR = targetRR;
-                              addServerScannerLog(
-                                'info',
-                                `🎯 همگام‌سازی دقیق تارگت ${xtSymbol.toUpperCase()} پس از لغزش مارکت: ورود واقعی ${actualFillEntry} | تارگت اصلاح‌شده ${syncedTp} (R:R دقیق 1:${targetRR})`,
-                                chosen.symbol,
-                                currentTf
-                              );
+                          const isTpValid = chosen.posSide === 'LONG' ? syncedTp > actualFillEntry : syncedTp < actualFillEntry;
+                          if (isTpValid && Math.abs(syncedTp - finalTakeProfit) > 0) {
+                            const profItems = Array.isArray(profitCheckRes?.result?.items) ? profitCheckRes.result.items : [];
+                            const activeProfit = profItems.find(
+                              (p: any) =>
+                                p.symbol === xtSymbol &&
+                                p.positionSide === chosen.posSide &&
+                                p.state !== 'PLATFORM_REVOCATION' &&
+                                p.state !== 'TRIGGERED' &&
+                                p.state !== 'CANCELED' &&
+                                p.state !== 'REVOKED'
+                            );
+                            if (activeProfit?.profitId) {
+                              const updRes = await requestXtApi('POST', '/future/trade/v1/entrust/update-profit-stop', 'application/json', {
+                                profitId: activeProfit.profitId,
+                                triggerProfitPrice: syncedTp,
+                                triggerStopPrice: finalStopLoss,
+                              });
+                              if (updRes && updRes.returnCode === 0) {
+                                recordedTakeProfit = syncedTp;
+                                recordedRR = targetRR;
+                                execRecord.takeProfit = syncedTp;
+                                execRecord.riskReward = targetRR;
+                                if (mlSnapshot) mlSnapshot.targetRR = targetRR;
+                                addServerScannerLog(
+                                  'info',
+                                  `🎯 همگام‌سازی دقیق تارگت ${xtSymbol.toUpperCase()} پس از لغزش مارکت: ورود واقعی ${actualFillEntry} | تارگت اصلاح‌شده ${syncedTp} (R:R دقیق 1:${targetRR})`,
+                                  chosen.symbol,
+                                  currentTf
+                                );
+                              }
                             }
                           }
                         }
                       }
-                    }
-                  } catch {}
-                }
+                    } catch {}
+                  }
 
-                execRecord.status = 'SUCCESS';
-                execRecord.orderId = orderId;
-                serverScannerState.executionLogs = [execRecord, ...serverScannerState.executionLogs].slice(0, 100);
-                const orderKindLabel = isLimitOrderSignal
-                  ? `لیمیت (LIMIT در ${recordedEntryPrice} | انقضا: ${cfg.maxCandlesToEnter || 100} کندل)`
-                  : `مارکت (MARKET در ${recordedEntryPrice})`;
-                const tpSourceNote = isAcePivotTarget
-                  ? ` [پیوت نقدینگی ${chosen.aceTargetLabel || 'A/C/E'}]`
-                  : (isLiveMlExec ? ' [R:R ثابت]' : '');
-                addServerScannerLog(
-                  'success',
-                  `✅ سفارش زنده فیوچرز (${orderKindLabel}) در تایم‌فریم ${currentTf} با موفقیت در صرافی XT ثبت شد (Order ID: ${orderId}) | حجم: ${orderQty} قرارداد (${xtSizing.effectiveCoinQty} واحد، ارزش: $${xtSizing.nominalUsdt}) | استاپ: ${finalStopLoss} | تارگت: ${recordedTakeProfit}${tpSourceNote} | نسبت R:R: 1:${Number(recordedRR).toFixed(2)}`,
-                  chosen.symbol,
-                  currentTf
-                );
+                  execRecord.status = 'SUCCESS';
+                  execRecord.orderId = orderId;
+                  serverScannerState.executionLogs = [execRecord, ...serverScannerState.executionLogs].slice(0, 100);
+                  const orderKindLabel = isLimitOrderSignal
+                    ? `لیمیت (LIMIT در ${recordedEntryPrice} | انقضا: ${cfg.maxCandlesToEnter || 100} کندل)`
+                    : `مارکت (MARKET در ${recordedEntryPrice})`;
+                  const tpSourceNote = isAcePivotTarget
+                    ? ` [پیوت نقدینگی ${chosen.aceTargetLabel || 'A/C/E'}]`
+                    : (isLiveMlExec ? ' [R:R ثابت]' : '');
+                  addServerScannerLog(
+                    'success',
+                    `✅ سفارش زنده فیوچرز (${orderKindLabel}) در تایم‌فریم ${currentTf} با موفقیت در صرافی XT ثبت شد (Order ID: ${orderId}) | حجم: ${orderQty} قرارداد (${xtSizing.effectiveCoinQty} واحد، ارزش: $${xtSizing.nominalUsdt}) | استاپ: ${finalStopLoss} | تارگت: ${recordedTakeProfit}${tpSourceNote} | نسبت R:R: 1:${Number(recordedRR).toFixed(2)}`,
+                    chosen.symbol,
+                    currentTf
+                  );
 
-                // 🌟 Store Order ID, Timeframe, and exact Risk:Reward in PostgreSQL database!
-                await recordLiveTradeInDb({
-                  id: execRecord.id,
-                  orderId: String(orderId),
-                  userId: cfg.userId || 'amir',
-                  exchange: cfg.exchange,
-                  symbol: xtSymbol,
-                  timeframe: currentTf,
-                  side: chosen.side,
-                  posSide: chosen.posSide,
-                  price: recordedEntryPrice,
-                  amount: orderQty,
-                  status: 'ACTIVE',
-                  stopLoss: finalStopLoss,
-                  takeProfit: recordedTakeProfit,
-                  riskReward: recordedRR,
-                  strategyName: cfg.strategyId,
-                  payloadJson: JSON.stringify(mlSnapshot ? { ...orderPayload, _mlMeta: mlSnapshot } : orderPayload),
-                  responseJson: JSON.stringify(orderRes),
-                });
+                  // 🌟 Store Order ID, Timeframe, and exact Risk:Reward in PostgreSQL database!
+                  await recordLiveTradeInDb({
+                    id: execRecord.id,
+                    orderId: String(orderId),
+                    userId: cfg.userId || 'amir',
+                    exchange: cfg.exchange,
+                    symbol: xtSymbol,
+                    timeframe: currentTf,
+                    side: chosen.side,
+                    posSide: chosen.posSide,
+                    price: recordedEntryPrice,
+                    amount: orderQty,
+                    status: 'ACTIVE',
+                    stopLoss: finalStopLoss,
+                    takeProfit: recordedTakeProfit,
+                    riskReward: recordedRR,
+                    strategyName: cfg.strategyId,
+                    payloadJson: JSON.stringify(mlSnapshot ? { ...orderPayload, _mlMeta: mlSnapshot } : orderPayload),
+                    responseJson: JSON.stringify(orderRes),
+                  });
 
-                // Register this timeframe and coin as occupied so no duplicate trades open
-                pushActiveTfTrade(currentTf, { symbol: xtSymbol, order_id: orderId, timeframe: currentTf });
-                tfOpenCountMap.set(currentTf, (tfOpenCountMap.get(currentTf) || 0) + 1);
-                activePositionSymbols.add(cleanSymNorm);
-                remainingFreeBalance = Math.max(0, remainingFreeBalance - chosen.requiredMargin);
-                if (isSinglePositionMode) {
-                  isGlobalPositionSlotTaken = true;
-                  isPlacingGlobalOrder = false;
-                  break;
+                  // Register this timeframe and coin as occupied so no duplicate trades open
+                  pushActiveTfTrade(currentTf, { symbol: xtSymbol, order_id: orderId, timeframe: currentTf });
+                  tfOpenCountMap.set(currentTf, (tfOpenCountMap.get(currentTf) || 0) + 1);
+                  activePositionSymbols.add(cleanSymNorm);
+                  remainingFreeBalance = Math.max(0, remainingFreeBalance - chosen.requiredMargin);
+                  if (isSinglePositionMode) {
+                    isGlobalPositionSlotTaken = true;
+                    isPlacingGlobalOrder = false;
+                    break;
+                  }
+                  if (!allowMultiplePerTimeframe || (maxTradesPerTimeframe > 0 && (tfOpenCountMap.get(currentTf) || 0) >= maxTradesPerTimeframe)) {
+                    break;
+                  }
+                } else {
+                  if (isSinglePositionMode) isPlacingGlobalOrder = false;
+                  execRecord.status = 'FAILED';
+                  const errDetail = orderRes?.error?.code
+                    ? `${orderRes.error.code}${orderRes.error.msg ? ': ' + orderRes.error.msg : ''}`
+                    : (orderRes?.msgInfo || orderRes?.msg || JSON.stringify(orderRes));
+                  execRecord.error = errDetail;
+                  serverScannerState.executionLogs = [execRecord, ...serverScannerState.executionLogs].slice(0, 100);
+                  addServerScannerLog('error', `❌ خطای صرافی XT در ثبت سفارش (${xtSymbol}) [${currentTf}]: ${errDetail}`, chosen.symbol, currentTf);
                 }
-                if (!allowMultiplePerTimeframe || (maxTradesPerTimeframe > 0 && (tfOpenCountMap.get(currentTf) || 0) >= maxTradesPerTimeframe)) {
-                  break;
-                }
-              } else {
+              } catch (orderErr: any) {
                 if (isSinglePositionMode) isPlacingGlobalOrder = false;
                 execRecord.status = 'FAILED';
-                const errDetail = orderRes?.error?.code
-                  ? `${orderRes.error.code}${orderRes.error.msg ? ': ' + orderRes.error.msg : ''}`
-                  : (orderRes?.msgInfo || orderRes?.msg || JSON.stringify(orderRes));
-                execRecord.error = errDetail;
+                execRecord.error = orderErr.message;
                 serverScannerState.executionLogs = [execRecord, ...serverScannerState.executionLogs].slice(0, 100);
-                addServerScannerLog('error', `❌ خطای صرافی XT در ثبت سفارش (${xtSymbol}) [${currentTf}]: ${errDetail}`, chosen.symbol, currentTf);
+                addServerScannerLog('error', `❌ استثنای شبکه در ارسال سفارش به صرافی XT: ${orderErr.message}`, chosen.symbol, currentTf);
               }
-            } catch (orderErr: any) {
-              if (isSinglePositionMode) isPlacingGlobalOrder = false;
-              execRecord.status = 'FAILED';
-              execRecord.error = orderErr.message;
-              serverScannerState.executionLogs = [execRecord, ...serverScannerState.executionLogs].slice(0, 100);
-              addServerScannerLog('error', `❌ استثنای شبکه در ارسال سفارش به صرافی XT: ${orderErr.message}`, chosen.symbol, currentTf);
+            } finally {
+              if (orderLockClient) {
+                if (hasOrderAdvisoryLock) {
+                  try {
+                    await orderLockClient.query(`SELECT pg_advisory_unlock($1)`, [ORDER_LOCK_KEY]);
+                  } catch {}
+                }
+                try {
+                  orderLockClient.release();
+                } catch {}
+              }
             }
           } else if (cfg.isLiveExecution && cfg.exchange === 'binance') {
             addServerScannerLog('info', `🚀 سفارش بایننس لایو برای ${chosen.symbol} در تایم‌فریم ${currentTf} محاسبه شد.`, chosen.symbol, currentTf);
@@ -12118,11 +12256,12 @@ async function hydrateActiveMlModelFromDatabase(): Promise<void> {
       return;
     }
 
-    if (activeRow?.id === PRETRAINED_XT_5M_ML_MODEL_V11.id) {
-      await pool.query(`UPDATE ml_zigzag_models SET is_active = FALSE WHERE id <> $1`, [PRETRAINED_XT_5M_ML_MODEL_V11.id]);
-      await pool.query(`UPDATE ml_zigzag_models SET is_active = TRUE, updated_at = NOW() WHERE id = $1`, [PRETRAINED_XT_5M_ML_MODEL_V11.id]);
-      setActiveMlModel(PRETRAINED_XT_5M_ML_MODEL_V11);
-      console.log(`[ML ZigZag] Activated embedded v${PRETRAINED_XT_5M_ML_MODEL_V11.version} XT.COM 5m GBDT model (${PRETRAINED_XT_5M_ML_MODEL_V11.id}).`);
+    const matchedActiveEmbedded = PRETRAINED_ML_MODELS.find((m) => m.id === activeRow?.id);
+    if (matchedActiveEmbedded) {
+      await pool.query(`UPDATE ml_zigzag_models SET is_active = FALSE WHERE id <> $1`, [matchedActiveEmbedded.id]);
+      await pool.query(`UPDATE ml_zigzag_models SET is_active = TRUE, updated_at = NOW() WHERE id = $1`, [matchedActiveEmbedded.id]);
+      setActiveMlModel(matchedActiveEmbedded);
+      console.log(`[ML ZigZag] Activated embedded v${matchedActiveEmbedded.version} XT.COM 5m GBDT model (${matchedActiveEmbedded.id}).`);
       return;
     }
 
@@ -12441,7 +12580,7 @@ app.post('/api/ml/train-start', async (req, res) => {
   const body = req.body || {};
   const fallbackDs = serverBacktestState.datasetId || listLocalDatasets()[0]?.id || 'server_buffer_active';
   const datasetId: string = String(body.datasetId || fallbackDs);
-  const modelName: string = String(body.modelName || `مدل XT ZigZag ML v10 دوجهته (${new Date().toLocaleDateString('fa-IR')})`).slice(0, 90);
+  const modelName: string = String(body.modelName || `مدل XT ZigZag ML v12 دوجهته (سورتینو) (${new Date().toLocaleDateString('fa-IR')})`).slice(0, 90);
   const maxChunksToScan = Math.max(20, Math.min(1000, Number(body.maxChunks ?? 1000)));
   const zigzagParams: ZigZagMlParams = {
     atrPeriod: Math.max(5, Math.min(50, Number(body.atrPeriod ?? 17))),
@@ -12454,33 +12593,33 @@ app.post('/api/ml/train-start', async (req, res) => {
     maxBlueLegPercent: Math.max(50, Math.min(120, Number(body.maxBlueLegPercent ?? 95))),
     maxBreakoutAtrMultiplier: Math.max(1, Math.min(15, Number(body.maxBreakoutAtrMultiplier ?? 4))),
   };
-  const slAtrMult = Math.max(1.5, Math.min(10, Number(body.slAtrMult ?? 6.5)));
-  const minSlPct = Math.max(0.5, Math.min(12.0, Number(body.minSlPct ?? 5.5)));
+  const slAtrMult = Math.max(1.5, Math.min(10, Number(body.slAtrMult ?? 5.5)));
+  const minSlPct = Math.max(0.5, Math.min(12.0, Number(body.minSlPct ?? 4.5)));
   const hasExplicitRR = body.targetRR !== undefined && body.targetRR !== null && body.targetRR !== '' && !isNaN(Number(body.targetRR));
-  const rawTpAtrMult = Math.max(2.0, Math.min(40, Number(body.tpAtrMult ?? 10.4)));
+  const rawTpAtrMult = Math.max(2.0, Math.min(40, Number(body.tpAtrMult ?? 9.9)));
   const targetRR = hasExplicitRR
     ? Math.max(0.5, Math.min(10.0, Number(body.targetRR)))
-    : (slAtrMult > 0 ? Math.max(0.5, Math.min(10.0, rawTpAtrMult / slAtrMult)) : 1.60);
+    : (slAtrMult > 0 ? Math.max(0.5, Math.min(10.0, rawTpAtrMult / slAtrMult)) : 1.80);
   const tpAtrMult = hasExplicitRR ? Number((slAtrMult * targetRR).toFixed(2)) : rawTpAtrMult;
   const beTriggerR = Math.max(0, Math.min(2.0, Number(body.beTriggerR ?? 0.75)));
   const beLockR = Math.max(-0.5, Math.min(1.0, Number(body.beLockR ?? 0.25)));
-  const timeStopCandles = Math.max(20, Math.min(400, Number(body.timeStopCandles ?? 200)));
+  const timeStopCandles = Math.max(20, Math.min(400, Number(body.timeStopCandles ?? 150)));
   const minAtrPct = Math.max(0.1, Math.min(2.0, Number(body.minAtrPct ?? 0.30)));
-  const minStretchPct = Math.max(0, Math.min(15.0, Number(body.minStretchPct ?? 4.75)));
+  const minStretchPct = Math.max(0, Math.min(15.0, Number(body.minStretchPct ?? 4.0)));
   const numTrees = Math.max(20, Math.min(200, Number(body.numTrees ?? 120)));
   const learningRate = Math.max(0.01, Math.min(1.0, Number(body.learningRate ?? 1.0)));
   const maxDepth = Math.max(1, Math.min(4, Number(body.maxDepth ?? 1)));
-  const l2Lambda = Math.max(60, Math.min(2000, Number(body.l2Lambda ?? 210)));
-  const topPercent = Math.max(0.5, Math.min(25, Number(body.topPercent ?? 5.0)));
+  const l2Lambda = Math.max(60, Math.min(2000, Number(body.l2Lambda ?? 220)));
+  const topPercent = Math.max(0.5, Math.min(25, Number(body.topPercent ?? 4.5)));
   const objective: 'blended' | 'expected_r' | 'win_prob' =
     body.objective === 'expected_r' || body.objective === 'blended' || body.objective === 'win_prob'
       ? body.objective
       : 'expected_r';
   const sideFilter = 'BOTH' as const;
-  const useAceLiquidityTarget = Boolean(body.useAceLiquidityTarget);
-  const acePivotLookbackCandles = Math.max(20, Math.min(1000, Number(body.acePivotLookbackCandles ?? 300)));
-  const aceMinRR = Math.max(0.4, Math.min(5.0, Number(body.aceMinRR ?? 1.1)));
-  const aceMaxRR = Math.max(aceMinRR + 0.1, Math.min(10.0, Number(body.aceMaxRR ?? 2.5)));
+  const useAceLiquidityTarget = body.useAceLiquidityTarget !== undefined ? Boolean(body.useAceLiquidityTarget) : true;
+  const acePivotLookbackCandles = Math.max(20, Math.min(1000, Number(body.acePivotLookbackCandles ?? 360)));
+  const aceMinRR = Math.max(0.4, Math.min(5.0, Number(body.aceMinRR ?? 1.3)));
+  const aceMaxRR = Math.max(aceMinRR + 0.1, Math.min(10.0, Number(body.aceMaxRR ?? 2.8)));
   const activateAfterTrain = body.activateAfterTrain !== false;
 
   mlTrainingState.isRunning = true;
