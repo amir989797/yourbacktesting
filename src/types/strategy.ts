@@ -208,7 +208,7 @@ export interface StrategyTrade {
   confidence?: number;
   reason?: string;
   aceTargetPrice?: number;
-  aceTargetLabel?: 'A' | 'C' | 'E';
+  aceTargetLabel?: 'A' | 'C' | 'E' | 'S';
 }
 
 export interface BacktestMetrics {

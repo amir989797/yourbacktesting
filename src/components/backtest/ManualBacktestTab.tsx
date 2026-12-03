@@ -322,6 +322,7 @@ export const ManualBacktestTab: React.FC<ManualBacktestTabProps> = ({
 }) => {
   const [isSkippedModalOpen, setIsSkippedModalOpen] = useState<boolean>(false);
   const [activeMlId, setActiveMlId] = useState<string>(() => getActiveMlModel()?.id || PRETRAINED_XT_5M_ML_MODEL.id);
+  const [activeMlName, setActiveMlName] = useState<string>(() => getActiveMlModel()?.name || PRETRAINED_XT_5M_ML_MODEL.name);
   const [activeMlUseAce, setActiveMlUseAce] = useState<boolean>(() => Boolean(getActiveMlModel()?.useAceLiquidityTarget));
   const [isSwitchingMl, setIsSwitchingMl] = useState<boolean>(false);
 
@@ -331,6 +332,7 @@ export const ManualBacktestTab: React.FC<ManualBacktestTabProps> = ({
       const cur = detail && detail.id ? detail : getActiveMlModel();
       if (cur?.id) {
         setActiveMlId(cur.id);
+        setActiveMlName(cur.name || cur.id);
         setActiveMlUseAce(Boolean(cur.useAceLiquidityTarget));
       }
     };
@@ -345,6 +347,7 @@ export const ManualBacktestTab: React.FC<ManualBacktestTabProps> = ({
     try {
       setActiveMlModel(targetModel);
       setActiveMlId(targetModel.id);
+      setActiveMlName(targetModel.name);
       setActiveMlUseAce(Boolean(targetModel.useAceLiquidityTarget));
       await fetch('/api/ml/activate-model', {
         method: 'POST',
@@ -381,34 +384,40 @@ export const ManualBacktestTab: React.FC<ManualBacktestTabProps> = ({
                   {selectedStrategyId === 'strategy_4_ml_zigzag' && (
                     <div className="mt-1.5 px-2 py-1.5 rounded bg-emerald-950/40 border border-emerald-500/30 text-[10px] text-emerald-300 leading-relaxed space-y-1.5">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-bold text-amber-300">شیوه تارگت مدل:</span>
+                        <span className="font-bold text-amber-300">مدل فعال:</span>
+                        <span className="font-bold text-white bg-slate-800/80 px-1.5 py-0.5 rounded border border-slate-600/70">
+                          {activeMlName}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-bold text-slate-300">تغییر سریع به مدل آماده:</span>
                         <button
                           type="button"
                           disabled={isScanning || isSwitchingMl}
                           onClick={() => handleSwitchMlVersion(PRETRAINED_XT_5M_ML_MODEL)}
                           className={`px-2 py-0.5 rounded font-bold border cursor-pointer transition-colors ${
-                            !activeMlUseAce && activeMlId === PRETRAINED_XT_5M_ML_MODEL.id
+                            activeMlId === PRETRAINED_XT_5M_ML_MODEL.id
                               ? 'bg-emerald-500/30 border-emerald-400 text-emerald-100'
                               : 'bg-[#131a26] border-slate-700 text-slate-300 hover:border-slate-500'
                           }`}
                         >
-                          v10 (تارگت ثابت 1.60R)
+                          v10 آماده (تارگت ثابت 1.60R)
                         </button>
                         <button
                           type="button"
                           disabled={isScanning || isSwitchingMl}
                           onClick={() => handleSwitchMlVersion(PRETRAINED_XT_5M_ML_MODEL_V11)}
                           className={`px-2 py-0.5 rounded font-bold border cursor-pointer transition-colors ${
-                            activeMlUseAce || activeMlId === PRETRAINED_XT_5M_ML_MODEL_V11.id
+                            activeMlId === PRETRAINED_XT_5M_ML_MODEL_V11.id
                               ? 'bg-amber-500/30 border-amber-400 text-amber-100'
                               : 'bg-[#131a26] border-slate-700 text-slate-300 hover:border-slate-500'
                           }`}
                         >
-                          v11 (تارگت هوشمند نقدینگی A/C/E)
+                          v11 آماده (تارگت هوشمند نقدینگی A/C/E)
                         </button>
                       </div>
                       <div>
-                        تنظیمات زیگزاگ، حدضرر/تارگت، خروج زمانی و فیلتر ATR/کشیدگی مستقیماً از مدل ML فعال خوانده می‌شوند ({activeMlUseAce ? 'نسخه v11: تارگت نزدیک‌ترین پیوت نقدینگی A/C/E در ۳۰۰ کندل با بازه ۰.۸R تا ۲.۲R' : 'نسخه v10: تارگت ثابت 1:1.60'}).
+                        تنظیمات زیگزاگ، حدضرر/تارگت، خروج زمانی و فیلتر ATR/کشیدگی مستقیماً از مدل ML فعال خوانده می‌شوند ({activeMlUseAce ? 'تارگت نزدیک‌ترین پیوت نقدینگی A/C/E در ۳۰۰ کندل با بازه ۰.۸R تا ۲.۲R' : 'تارگت ثابت 1:1.60'}).
                       </div>
                     </div>
                   )}
@@ -1482,11 +1491,11 @@ export const ManualBacktestTab: React.FC<ManualBacktestTabProps> = ({
                             : 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
                         }`}
                       >
-                        {lastRunMlMeta?.version
+                        {lastRunMlMeta?.modelName
+                          ? `${lastRunMlMeta.modelName} — ${lastRunMlMeta.useAce ? 'تارگت نقدینگی A/C/E' : 'تارگت ثابت 1.60R'}`
+                          : lastRunMlMeta?.version
                           ? `v${lastRunMlMeta.version} — ${lastRunMlMeta.useAce ? 'تارگت نقدینگی A/C/E' : 'تارگت ثابت 1.60R'}`
-                          : activeMlUseAce
-                          ? 'v11 — تارگت نقدینگی A/C/E'
-                          : 'v10 — تارگت ثابت 1.60R'}
+                          : `${activeMlName} — ${activeMlUseAce ? 'تارگت نقدینگی A/C/E' : 'تارگت ثابت 1.60R'}`}
                       </span>
                     </div>
                     <div className="font-mono text-slate-300">

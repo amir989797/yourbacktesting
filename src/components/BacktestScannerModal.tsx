@@ -196,6 +196,9 @@ export const BacktestScannerModal: React.FC<BacktestScannerModalProps> = ({
       .then((data) => {
         if (data?.success && data.activeModel) {
           setActiveMlModel(data.activeModel);
+          try {
+            window.dispatchEvent(new CustomEvent('ml-active-model-updated', { detail: data.activeModel }));
+          } catch {}
         }
       })
       .catch(() => {});

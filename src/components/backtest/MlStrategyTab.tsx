@@ -257,24 +257,24 @@ export const MlStrategyTab: React.FC<MlStrategyTabProps> = ({
   const [blueLegAtrMultiplier, setBlueLegAtrMultiplier] = useState(4.75);
   const [maxBlueLegPercent, setMaxBlueLegPercent] = useState(95);
   const [maxBreakoutAtrMultiplier, setMaxBreakoutAtrMultiplier] = useState(4);
-  const [slAtrMult, setSlAtrMult] = useState(5.5);
-  const [minSlPct, setMinSlPct] = useState(4.5);
+  const [slAtrMult, setSlAtrMult] = useState(6.5);
+  const [minSlPct, setMinSlPct] = useState(5.5);
   const [targetRR, setTargetRR] = useState(1.60);
-  const [tpAtrMult, setTpAtrMult] = useState(8.8);
-  const [beTriggerR, setBeTriggerR] = useState(0.45);
-  const [beLockR, setBeLockR] = useState(0.15);
-  const [timeStopCandles, setTimeStopCandles] = useState(168);
+  const [tpAtrMult, setTpAtrMult] = useState(10.4);
+  const [beTriggerR, setBeTriggerR] = useState(0.75);
+  const [beLockR, setBeLockR] = useState(0.25);
+  const [timeStopCandles, setTimeStopCandles] = useState(200);
   const [minAtrPct, setMinAtrPct] = useState(0.30);
   const [minStretchPct, setMinStretchPct] = useState(4.75);
   const [numTrees, setNumTrees] = useState(115);
   const [maxDepth, setMaxDepth] = useState(1);
-  const [l2Lambda, setL2Lambda] = useState(220);
-  const [topPercent, setTopPercent] = useState(4.0);
+  const [l2Lambda, setL2Lambda] = useState(210);
+  const [topPercent, setTopPercent] = useState(5.0);
   const [objective, setObjective] = useState<'blended' | 'expected_r' | 'win_prob'>('expected_r');
-  const [useAceLiquidityTarget, setUseAceLiquidityTarget] = useState(false);
+  const [useAceLiquidityTarget, setUseAceLiquidityTarget] = useState(true);
   const [acePivotLookbackCandles, setAcePivotLookbackCandles] = useState(300);
-  const [aceMinRR, setAceMinRR] = useState(0.8);
-  const [aceMaxRR, setAceMaxRR] = useState(2.2);
+  const [aceMinRR, setAceMinRR] = useState(1.1);
+  const [aceMaxRR, setAceMaxRR] = useState(2.5);
   const [activateAfterTrain, setActivateAfterTrain] = useState(true);
 
   const [jobStatus, setJobStatus] = useState<TrainingJobStatus>({
@@ -633,7 +633,7 @@ export const MlStrategyTab: React.FC<MlStrategyTabProps> = ({
                 }`}
               >
                 {activeModel.useAceLiquidityTarget
-                  ? `🎯 تارگت هوشمند نقدینگی A/C/E (${activeModel.aceMinRR ?? 0.8}R..${activeModel.aceMaxRR ?? 2.2}R در ${activeModel.acePivotLookbackCandles ?? 300} کندل)`
+                  ? `🎯 تارگت هوشمند نقدینگی A/C/E + پیوت ساختاری (${activeModel.aceMinRR ?? 1.1}R..${activeModel.aceMaxRR ?? 2.5}R در ${activeModel.acePivotLookbackCandles ?? 300} کندل)`
                   : `🎯 تارگت ثابت R:R 1:${(activeModel.targetRR || rrRatio).toFixed(2)} (بدون تغییر v10)`}
               </span>
             </div>
@@ -1177,8 +1177,8 @@ export const MlStrategyTab: React.FC<MlStrategyTabProps> = ({
             </label>
             <div className="space-y-1 sm:col-span-2 lg:col-span-1">
               <span className="text-[10px] text-slate-400">معماری ضد-اورفیت</span>
-              <div className="w-full rounded-lg bg-[#0b0e14] border border-slate-800 px-2 py-1.5 font-mono text-[11px] text-slate-300 text-center" title="معماری v10/v11 به‌صورت خودکار استامپ‌های یکنوای عمق ۱ (۲۲ ویژگی × ۷ باکت) می‌سازد">
-                Depth {maxDepth} • Stumps
+              <div className="w-full rounded-lg bg-[#0b0e14] border border-slate-800 px-2 py-1.5 font-mono text-[11px] text-slate-300 text-center" title="معماری v11 Tail-LogPF: حذف هم‌خطی (|r|≤0.60)، فیلتر ضد-معکوس‌شدن، پایداری ۳-بلوکی و استامپ‌های یکنوای عمق ۱">
+                Depth {maxDepth} • Tail-LogPF
               </div>
             </div>
           </div>
@@ -1194,11 +1194,11 @@ export const MlStrategyTab: React.FC<MlStrategyTabProps> = ({
                   disabled={jobStatus.isRunning}
                   className="rounded border-slate-600 bg-slate-900 accent-amber-500"
                 />
-                <span>تارگت‌گذاری هوشمند پیوت نقدینگی A / C / E (ویژگی نسخه v11)</span>
+                <span>تارگت‌گذاری هوشمند پیوت نقدینگی (A/C/E + پیوت ساختاری زیگزاگ • v11)</span>
               </label>
               <span className="text-[10px] text-slate-400">
                 {useAceLiquidityTarget
-                  ? 'در صورت نبود پیوت معتبر در بازه R:R، تارگت روی R:R پایه قرار می‌گیرد'
+                  ? 'اولویت ۱: پیوت A/C/E، اولویت ۲: نزدیک‌ترین پیوت ساختاری مخالف در بازه R:R (با بافر ۹۶٪)'
                   : 'غیرفعال (تارگت ثابت R:R مانند v10)'}
               </span>
             </div>

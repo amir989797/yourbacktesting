@@ -26,6 +26,8 @@ import {
   trainZigZagMlModel,
   getActiveMlModel,
   setActiveMlModel,
+  resolveSmartLiquidityTarget,
+  type AceLiquidityLabel,
   type MlTrainingSample,
   type ZigZagMlModel,
   type ZigZagMlParams,
@@ -835,7 +837,7 @@ const XT_NON_CRYPTO_PLATES = new Set<number>([27, 31, 32, 37, 39, 41, 42]);
 const XT_NON_CRYPTO_LABEL_RE = /\b(STOCK|INDEX|FOREX|COMMODITY|METAL|PRE-M|ETF|EQUITY)\b/i;
 
 function normalizeXtSymbolKey(symbol: string): string {
-  const clean = (symbol || '').toLowerCase().replace(/[^a-z0-9_]/g, '');
+  const clean = (symbol || '').trim().toLowerCase().replace(/[\s\-\/]+/g, '');
   if (!clean) return '';
   if (clean.includes('_')) return clean;
   if (clean.endsWith('usdt') && clean.length > 4) return `${clean.slice(0, -4)}_usdt`;
@@ -4816,9 +4818,28 @@ async function runServerBacktestCycle(params: {
       if (embeddedMatch) {
         resolvedMlModel = embeddedMatch;
       } else {
-        const localFound = readLocalMlModelsStore().models.find((m) => m.id === reqMlId);
-        if (localFound && Array.isArray(localFound.trees) && localFound.trees.length > 0) {
-          resolvedMlModel = localFound;
+        let pgFound: ZigZagMlModel | null = null;
+        try {
+          const initRes = await ensureDatabaseInitialized();
+          if (initRes.success) {
+            const rowRes = await pool.query(`SELECT model_json FROM ml_zigzag_models WHERE id = $1 LIMIT 1`, [reqMlId]);
+            if (rowRes.rows.length > 0 && rowRes.rows[0].model_json) {
+              const parsed = typeof rowRes.rows[0].model_json === 'string'
+                ? JSON.parse(rowRes.rows[0].model_json)
+                : rowRes.rows[0].model_json;
+              if (parsed && Array.isArray(parsed.trees) && parsed.trees.length > 0) {
+                pgFound = parsed as ZigZagMlModel;
+              }
+            }
+          }
+        } catch {}
+        if (pgFound) {
+          resolvedMlModel = pgFound;
+        } else {
+          const localFound = readLocalMlModelsStore().models.find((m) => m.id === reqMlId);
+          if (localFound && Array.isArray(localFound.trees) && localFound.trees.length > 0) {
+            resolvedMlModel = localFound;
+          }
         }
       }
     }
@@ -7707,7 +7728,7 @@ function processFilteredTrades(
     // Enforce max 1 concurrent open trade per symbol in Multi-Position mode (matches XT futures & live scanner)
     const lastExitBySymbol = new Map<string, number>();
     for (const t of sorted) {
-      const symKey = (t.symbol || t.id || '').toString().toUpperCase().replace(/[^A-Z0-9]/g, '');
+      const symKey = (t.symbol || t.id || '').toString().trim().toLowerCase().replace(/[\s\-_\/]+/g, '');
       const eTime = t.entryTime || t.timeF || 0;
       const xTime = t.exitTime || eTime;
       const symLastExit = lastExitBySymbol.get(symKey) || 0;
@@ -9446,7 +9467,7 @@ interface ServerActiveSignal {
   riskReward?: number;
   mlScore?: number;
   aceTargetPrice?: number;
-  aceTargetLabel?: 'A' | 'C' | 'E';
+  aceTargetLabel?: AceLiquidityLabel;
   strategyName: string;
   discoveredAt: string;
 }
@@ -12433,24 +12454,24 @@ app.post('/api/ml/train-start', async (req, res) => {
     maxBlueLegPercent: Math.max(50, Math.min(120, Number(body.maxBlueLegPercent ?? 95))),
     maxBreakoutAtrMultiplier: Math.max(1, Math.min(15, Number(body.maxBreakoutAtrMultiplier ?? 4))),
   };
-  const slAtrMult = Math.max(1.5, Math.min(10, Number(body.slAtrMult ?? 5.5)));
-  const minSlPct = Math.max(0.5, Math.min(12.0, Number(body.minSlPct ?? 4.5)));
+  const slAtrMult = Math.max(1.5, Math.min(10, Number(body.slAtrMult ?? 6.5)));
+  const minSlPct = Math.max(0.5, Math.min(12.0, Number(body.minSlPct ?? 5.5)));
   const hasExplicitRR = body.targetRR !== undefined && body.targetRR !== null && body.targetRR !== '' && !isNaN(Number(body.targetRR));
-  const rawTpAtrMult = Math.max(2.0, Math.min(40, Number(body.tpAtrMult ?? 8.8)));
+  const rawTpAtrMult = Math.max(2.0, Math.min(40, Number(body.tpAtrMult ?? 10.4)));
   const targetRR = hasExplicitRR
     ? Math.max(0.5, Math.min(10.0, Number(body.targetRR)))
     : (slAtrMult > 0 ? Math.max(0.5, Math.min(10.0, rawTpAtrMult / slAtrMult)) : 1.60);
   const tpAtrMult = hasExplicitRR ? Number((slAtrMult * targetRR).toFixed(2)) : rawTpAtrMult;
-  const beTriggerR = Math.max(0, Math.min(2.0, Number(body.beTriggerR ?? 0.45)));
-  const beLockR = Math.max(-0.5, Math.min(1.0, Number(body.beLockR ?? 0.15)));
-  const timeStopCandles = Math.max(20, Math.min(400, Number(body.timeStopCandles ?? 168)));
+  const beTriggerR = Math.max(0, Math.min(2.0, Number(body.beTriggerR ?? 0.75)));
+  const beLockR = Math.max(-0.5, Math.min(1.0, Number(body.beLockR ?? 0.25)));
+  const timeStopCandles = Math.max(20, Math.min(400, Number(body.timeStopCandles ?? 200)));
   const minAtrPct = Math.max(0.1, Math.min(2.0, Number(body.minAtrPct ?? 0.30)));
   const minStretchPct = Math.max(0, Math.min(15.0, Number(body.minStretchPct ?? 4.75)));
   const numTrees = Math.max(20, Math.min(200, Number(body.numTrees ?? 120)));
   const learningRate = Math.max(0.01, Math.min(1.0, Number(body.learningRate ?? 1.0)));
   const maxDepth = Math.max(1, Math.min(4, Number(body.maxDepth ?? 1)));
-  const l2Lambda = Math.max(60, Math.min(2000, Number(body.l2Lambda ?? 220)));
-  const topPercent = Math.max(0.5, Math.min(25, Number(body.topPercent ?? 4.0)));
+  const l2Lambda = Math.max(60, Math.min(2000, Number(body.l2Lambda ?? 210)));
+  const topPercent = Math.max(0.5, Math.min(25, Number(body.topPercent ?? 5.0)));
   const objective: 'blended' | 'expected_r' | 'win_prob' =
     body.objective === 'expected_r' || body.objective === 'blended' || body.objective === 'win_prob'
       ? body.objective
@@ -12458,8 +12479,8 @@ app.post('/api/ml/train-start', async (req, res) => {
   const sideFilter = 'BOTH' as const;
   const useAceLiquidityTarget = Boolean(body.useAceLiquidityTarget);
   const acePivotLookbackCandles = Math.max(20, Math.min(1000, Number(body.acePivotLookbackCandles ?? 300)));
-  const aceMinRR = Math.max(0.4, Math.min(5.0, Number(body.aceMinRR ?? 0.8)));
-  const aceMaxRR = Math.max(aceMinRR + 0.1, Math.min(10.0, Number(body.aceMaxRR ?? 2.2)));
+  const aceMinRR = Math.max(0.4, Math.min(5.0, Number(body.aceMinRR ?? 1.1)));
+  const aceMaxRR = Math.max(aceMinRR + 0.1, Math.min(10.0, Number(body.aceMaxRR ?? 2.5)));
   const activateAfterTrain = body.activateAfterTrain !== false;
 
   mlTrainingState.isRunning = true;
@@ -12542,6 +12563,7 @@ app.post('/api/ml/train-start', async (req, res) => {
       const samples: MlTrainingSample[] = [];
       const seenSymbols = new Set<string>();
       const MAX_SAMPLES = 120000;
+      let smartLiqMatchedCount = 0;
 
       const processSymbolItems = async (items: any[]) => {
         for (let idx = 0; idx < items.length; idx++) {
@@ -12551,9 +12573,9 @@ app.post('/api/ml/train-start', async (req, res) => {
           if (!Array.isArray(item?.tuples) || item.tuples.length < 110) continue;
           const symName = String(item.symbol || '').trim();
           if (!symName) continue;
-          const symKey = symName.toUpperCase().replace(/[^A-Z0-9]/g, '');
-          if (seenSymbols.has(symKey)) continue;
-          if (exchange === 'xt' && isXtNonCryptoOrExcludedSymbol(symName)) continue;
+          // Preserve full Unicode symbol names (e.g. non-ASCII meme coins) so all DB symbols are trained
+          const symKey = symName.toLowerCase().replace(/[\s\-_\/]+/g, '');
+          if (!symKey || seenSymbols.has(symKey)) continue;
           seenSymbols.add(symKey);
 
           const rawCandles = item.tuples
@@ -12594,20 +12616,10 @@ app.post('/api/ml/train-start', async (req, res) => {
             const slDist = Math.max(ev.close * (minSlPct / 100), slAtrMult * ev.atr);
             let tpDist = slDist * targetRR;
             if (useAceLiquidityTarget && slDist > 0) {
-              const cands =
-                ev.aceCandidates && ev.aceCandidates.length > 0
-                  ? ev.aceCandidates
-                  : ev.aceTargetPrice !== undefined && ev.aceTargetPrice > 0
-                  ? [{ price: ev.aceTargetPrice, label: ev.aceTargetLabel || ('A' as const), barsAgo: ev.aceTargetBarsAgo ?? 1 }]
-                  : [];
-              for (const cand of cands) {
-                if (!(cand.price > 0) || cand.barsAgo > acePivotLookbackCandles) continue;
-                const candDist = ev.side === 'BUY' ? cand.price - ev.close : ev.close - cand.price;
-                const candRR = candDist / slDist;
-                if (candDist > 0 && candRR >= aceMinRR && candRR <= aceMaxRR) {
-                  tpDist = candDist;
-                  break;
-                }
+              const smartLiq = resolveSmartLiquidityTarget(ev, slDist, acePivotLookbackCandles, aceMinRR, aceMaxRR);
+              if (smartLiq) {
+                tpDist = smartLiq.tpDist;
+                smartLiqMatchedCount++;
               }
             }
             const sim = simulateCausalOutcome(
@@ -12760,6 +12772,10 @@ app.post('/api/ml/train-start', async (req, res) => {
       pushMlLog(`${samples.length.toLocaleString('fa-IR')} رویداد از ${mlTrainingState.symbolsProcessed} نماد استخراج شد. شروع آموزش ${numTrees} درخت تصمیم...`);
       await new Promise((r) => setImmediate(r));
 
+      if (useAceLiquidityTarget && samples.length > 0) {
+        const liqPct = ((smartLiqMatchedCount / samples.length) * 100).toFixed(1);
+        pushMlLog(`تارگت هوشمند نقدینگی (A/C/E + پیوت ساختاری) روی ${smartLiqMatchedCount.toLocaleString('en-US')} از ${samples.length.toLocaleString('en-US')} رویداد (${liqPct}%) در ${mlTrainingState.symbolsProcessed} نماد اعمال شد.`);
+      }
       const trained = trainZigZagMlModel(samples, {
         modelName,
         exchange,

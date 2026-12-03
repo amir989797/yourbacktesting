@@ -8,6 +8,8 @@ import {
   getTimeframeVolatilityScale,
   normalizeMlFeaturesForTimeframe,
   predictZigZagMlScore,
+  resolveSmartLiquidityTarget,
+  type AceLiquidityLabel,
   type ZigZagMlModel,
 } from './zigzagMlEngine.ts';
 import './pretrainedZigZagMlModel.ts';
@@ -1977,29 +1979,17 @@ export function runStrategy4MlBacktest(
     let effectiveTradeRR = targetRR;
     let acePivotTag = '';
     let matchedAceTargetPrice: number | undefined;
-    let matchedAceTargetLabel: 'A' | 'C' | 'E' | undefined;
+    let matchedAceTargetLabel: AceLiquidityLabel | undefined;
 
     if (useAceLiquidityTarget && slDist > 0) {
-      const candidates =
-        ev.aceCandidates && ev.aceCandidates.length > 0
-          ? ev.aceCandidates
-          : ev.aceTargetPrice && ev.aceTargetPrice > 0
-          ? [{ price: ev.aceTargetPrice, label: ev.aceTargetLabel || ('A' as const), barsAgo: ev.aceTargetBarsAgo ?? 1 }]
-          : [];
-      for (const cand of candidates) {
-        if (!(cand.price > 0) || cand.barsAgo > aceLookbackCandles) continue;
-        const isRightSide = direction === 'BUY' ? cand.price > entryPrice : cand.price < entryPrice;
-        if (!isRightSide) continue;
-        const candidateDist = Math.abs(cand.price - entryPrice);
-        const candidateRR = candidateDist / slDist;
-        if (candidateRR >= aceMinRR && candidateRR <= aceMaxRR) {
-          tpDist = candidateDist;
-          effectiveTradeRR = candidateRR;
-          matchedAceTargetPrice = cand.price;
-          matchedAceTargetLabel = cand.label;
-          acePivotTag = ` • تارگت نقدینگی ${cand.label} (${candidateRR.toFixed(2)}R)`;
-          break;
-        }
+      const smartLiq = resolveSmartLiquidityTarget(ev, slDist, aceLookbackCandles, aceMinRR, aceMaxRR);
+      if (smartLiq) {
+        tpDist = smartLiq.tpDist;
+        effectiveTradeRR = smartLiq.rr;
+        matchedAceTargetPrice = direction === 'BUY' ? entryPrice + smartLiq.tpDist : entryPrice - smartLiq.tpDist;
+        matchedAceTargetLabel = smartLiq.label;
+        const lblFa = smartLiq.label === 'S' ? 'پیوت ساختاری' : smartLiq.label;
+        acePivotTag = ` • تارگت نقدینگی ${lblFa} (${smartLiq.rr.toFixed(2)}R)`;
       }
     }
 

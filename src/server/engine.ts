@@ -98,7 +98,7 @@ export interface CandidateSignal {
   timeframe?: string;
   mlScore?: number;
   aceTargetPrice?: number;
-  aceTargetLabel?: 'A' | 'C' | 'E';
+  aceTargetLabel?: 'A' | 'C' | 'E' | 'S';
   discoveredAt: string;
 }
 
