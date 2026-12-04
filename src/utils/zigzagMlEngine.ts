@@ -371,7 +371,8 @@ export function extractCausalZigZagEvents(
   excludeTailBars = 0,
   minStretchPct = 4.0,
   _timeframe?: string,
-  aceLookbackBars = 600
+  aceLookbackBars = 600,
+  maxTriggerCandleAtr = 2
 ): CausalZigZagEvent[] {
   const n = candles.length;
   const events: CausalZigZagEvent[] = [];
@@ -542,6 +543,10 @@ export function extractCausalZigZagEvents(
     if (entry <= 0 || atr <= 0) continue;
     const atrPct = (atr / entry) * 100;
     if (atrPct < minAtrPct) continue;
+
+    // Trigger candle guard: confirmation candle full range (high - low) must not exceed maxTriggerCandleAtr * ATR (2× ATR)
+    const triggerCandleRange = c.high - c.low;
+    if (maxTriggerCandleAtr > 0 && triggerCandleRange > maxTriggerCandleAtr * atr) continue;
 
     // Strictly causal dead-market / off-hours tokenized-stock filter (past 48 bars only)
     let flatBars48 = 0;

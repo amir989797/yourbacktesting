@@ -1636,6 +1636,12 @@ export function runStrategy3Backtest(
         ? effectiveAtrValues[entryCandleIdx]
         : Math.max(0.0001, entryCandle.high - entryCandle.low);
 
+    // Trigger candle guard: full range (high - low) must not exceed 2 * ATR
+    const triggerCandleRange = entryCandle.high - entryCandle.low;
+    if (entryAtr > 0 && triggerCandleRange > 2 * entryAtr) {
+      continue;
+    }
+
     if (effectiveMinAtrPct > 0 && (entryPrice <= 0 || (entryAtr / entryPrice) * 100 < effectiveMinAtrPct)) {
       continue;
     }

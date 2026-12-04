@@ -643,7 +643,7 @@ export const MlStrategyTab: React.FC<MlStrategyTabProps> = ({
               <span className="font-mono text-slate-200">
                 {activeModel.exchange.toUpperCase()} • {activeModel.timeframe}
               </span>{' '}
-              با لحاظ کارمزد کامل ورود/خروج (<span className="font-mono">0.06% + 0.06%</span>)، اسلیپیج استاپ (<span className="font-mono">0.04%</span>)، فیلتر بازارهای قفل‌شده و بررسی خودکار تایم‌فریم‌های بالاتر (<span className="font-mono">3×TF / 12×TF / 48×TF / 288×TF / EMA600</span>) در همه تایم‌فریم‌های <span className="font-mono">5m, 15m, 1h, 4h</span>.
+              با لحاظ کارمزد کامل ورود/خروج (<span className="font-mono">0.06% + 0.06%</span>)، اسلیپیج استاپ (<span className="font-mono">0.04%</span>)، فیلتر کندل تریگر (<span className="font-mono">≤ 2×ATR</span>)، فیلتر بازارهای قفل‌شده و بررسی خودکار تایم‌فریم‌های بالاتر (<span className="font-mono">3×TF / 12×TF / 48×TF / 288×TF / EMA600</span>) در همه تایم‌فریم‌های <span className="font-mono">5m, 15m, 1h, 4h</span>.
             </p>
           </div>
 

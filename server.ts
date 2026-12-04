@@ -12635,7 +12635,7 @@ app.post('/api/ml/train-start', async (req, res) => {
   mlTrainingState.logs = [];
   mlTrainingState.lastTrainedModelId = null;
   pushMlLog(
-    `شروع آموزش مدل «${modelName}» روی دیتاست ${datasetId} (SL=max(${minSlPct}%, ${slAtrMult}A), R:R=${targetRR.toFixed(1)}${useAceLiquidityTarget ? ` + تارگت نقدینگی A/C/E [${aceMinRR}R..${aceMaxRR}R / ${acePivotLookbackCandles} کندل]` : ''}, Stretch≥${minStretchPct}%, Top ${topPercent}%)`
+    `شروع آموزش مدل «${modelName}» روی دیتاست ${datasetId} (SL=max(${minSlPct}%, ${slAtrMult}A), R:R=${targetRR.toFixed(1)}${useAceLiquidityTarget ? ` + تارگت نقدینگی A/C/E [${aceMinRR}R..${aceMaxRR}R / ${acePivotLookbackCandles} کندل]` : ''}, Stretch≥${minStretchPct}%, Trigger≤2×ATR, Top ${topPercent}%)`
   );
 
   res.json({ success: true, message: 'آموزش مدل در پس‌زمینه آغاز شد.' });
