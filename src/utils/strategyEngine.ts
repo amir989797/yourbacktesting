@@ -1922,6 +1922,8 @@ export function runStrategy4MlBacktest(
     20,
     Number(config.acePivotLookbackCandles ?? model.acePivotLookbackCandles ?? 300) || 300
   );
+  const baseMax3BarMovePct = Math.max(0, Number(model.max3BarMovePct ?? 0) || 0);
+  const effectiveMax3BarMovePct = baseMax3BarMovePct > 0 ? baseMax3BarMovePct * tfThresholdScale : 0;
 
   const events = extractCausalZigZagEvents(
     candles,
@@ -1931,7 +1933,8 @@ export function runStrategy4MlBacktest(
     0,
     effectiveMinStretchPct,
     activeTf,
-    aceLookbackCandles
+    aceLookbackCandles,
+    effectiveMax3BarMovePct
   );
 
   if (events.length === 0) {

@@ -12606,6 +12606,7 @@ app.post('/api/ml/train-start', async (req, res) => {
   const timeStopCandles = Math.max(20, Math.min(400, Number(body.timeStopCandles ?? 150)));
   const minAtrPct = Math.max(0.1, Math.min(2.0, Number(body.minAtrPct ?? 0.30)));
   const minStretchPct = Math.max(0, Math.min(15.0, Number(body.minStretchPct ?? 4.0)));
+  const max3BarMovePct = Math.max(0, Math.min(100, Number(body.max3BarMovePct ?? 14)));
   const numTrees = Math.max(20, Math.min(200, Number(body.numTrees ?? 120)));
   const learningRate = Math.max(0.01, Math.min(1.0, Number(body.learningRate ?? 1.0)));
   const maxDepth = Math.max(1, Math.min(4, Number(body.maxDepth ?? 1)));
@@ -12635,7 +12636,7 @@ app.post('/api/ml/train-start', async (req, res) => {
   mlTrainingState.logs = [];
   mlTrainingState.lastTrainedModelId = null;
   pushMlLog(
-    `شروع آموزش مدل «${modelName}» روی دیتاست ${datasetId} (SL=max(${minSlPct}%, ${slAtrMult}A), R:R=${targetRR.toFixed(1)}${useAceLiquidityTarget ? ` + تارگت نقدینگی A/C/E [${aceMinRR}R..${aceMaxRR}R / ${acePivotLookbackCandles} کندل]` : ''}, Stretch≥${minStretchPct}%, Trigger≤2×ATR, Top ${topPercent}%)`
+    `شروع آموزش مدل «${modelName}» روی دیتاست ${datasetId} (SL=max(${minSlPct}%, ${slAtrMult}A), R:R=${targetRR.toFixed(1)}${useAceLiquidityTarget ? ` + تارگت نقدینگی A/C/E [${aceMinRR}R..${aceMaxRR}R / ${acePivotLookbackCandles} کندل]` : ''}, Stretch≥${minStretchPct}%${max3BarMovePct > 0 ? `, Max3Bar≤${max3BarMovePct}%` : ''}, Top ${topPercent}%)`
   );
 
   res.json({ success: true, message: 'آموزش مدل در پس‌زمینه آغاز شد.' });
@@ -12748,7 +12749,8 @@ app.post('/api/ml/train-start', async (req, res) => {
             excludeTail,
             minStretchPct,
             timeframe,
-            acePivotLookbackCandles
+            acePivotLookbackCandles,
+            max3BarMovePct
           );
           for (const ev of evs) {
             const side: 1 | -1 = ev.side === 'BUY' ? 1 : -1;
@@ -12931,6 +12933,7 @@ app.post('/api/ml/train-start', async (req, res) => {
         timeStopCandles,
         minAtrPct,
         minStretchPct,
+        max3BarMovePct,
         numTrees,
         learningRate,
         maxDepth,

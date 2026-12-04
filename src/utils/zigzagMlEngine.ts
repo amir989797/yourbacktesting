@@ -160,6 +160,7 @@ export interface ZigZagMlModel {
   timeStopCandles: number;
   minAtrPct: number;
   minStretchPct?: number;
+  max3BarMovePct?: number;
   baseScore: number;
   learningRate: number;
   maxDepth?: number;
@@ -372,7 +373,7 @@ export function extractCausalZigZagEvents(
   minStretchPct = 4.0,
   _timeframe?: string,
   aceLookbackBars = 600,
-  maxTriggerCandleAtr = 2
+  max3BarMovePct = 0
 ): CausalZigZagEvent[] {
   const n = candles.length;
   const events: CausalZigZagEvent[] = [];
@@ -544,9 +545,10 @@ export function extractCausalZigZagEvents(
     const atrPct = (atr / entry) * 100;
     if (atrPct < minAtrPct) continue;
 
-    // Trigger candle guard: confirmation candle full range (high - low) must not exceed maxTriggerCandleAtr * ATR (2× ATR)
-    const triggerCandleRange = c.high - c.low;
-    if (maxTriggerCandleAtr > 0 && triggerCandleRange > maxTriggerCandleAtr * atr) continue;
+    // 3-candle explosion guard: reject extreme short-term pump/dump spikes (e.g., > 14% move over 3 bars)
+    const ref3Bar = candles[Math.max(0, i - 3)].close;
+    const move3BarPct = ref3Bar > 0 ? Math.abs(((entry - ref3Bar) / ref3Bar) * 100) : 0;
+    if (max3BarMovePct > 0 && move3BarPct > max3BarMovePct) continue;
 
     // Strictly causal dead-market / off-hours tokenized-stock filter (past 48 bars only)
     let flatBars48 = 0;
@@ -931,6 +933,7 @@ export interface MlTrainOptions {
   timeStopCandles: number;
   minAtrPct: number;
   minStretchPct?: number;
+  max3BarMovePct?: number;
   numTrees?: number;
   learningRate?: number;
   maxDepth?: number;
@@ -1630,6 +1633,7 @@ export function trainZigZagMlModel(
     timeStopCandles: options.timeStopCandles,
     minAtrPct: options.minAtrPct,
     minStretchPct: options.minStretchPct ?? 4.0,
+    max3BarMovePct: options.max3BarMovePct ?? 14,
     baseScore: Number(finalBaseScore.toFixed(5)),
     learningRate: lr,
     maxDepth,

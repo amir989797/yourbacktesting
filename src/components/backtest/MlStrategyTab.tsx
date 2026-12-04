@@ -267,6 +267,7 @@ export const MlStrategyTab: React.FC<MlStrategyTabProps> = ({
   const [timeStopCandles, setTimeStopCandles] = useState(150);
   const [minAtrPct, setMinAtrPct] = useState(0.30);
   const [minStretchPct, setMinStretchPct] = useState(4.0);
+  const [max3BarMovePct, setMax3BarMovePct] = useState(14);
   const [numTrees, setNumTrees] = useState(115);
   const [maxDepth, setMaxDepth] = useState(1);
   const [l2Lambda, setL2Lambda] = useState(220);
@@ -330,6 +331,7 @@ export const MlStrategyTab: React.FC<MlStrategyTabProps> = ({
     setTimeStopCandles(model.timeStopCandles ?? 168);
     setMinAtrPct(model.minAtrPct ?? 0.30);
     setMinStretchPct(model.minStretchPct ?? 4.75);
+    setMax3BarMovePct(model.max3BarMovePct ?? 0);
     setNumTrees(Array.isArray(model.trees) && model.trees.length > 0 ? Math.max(20, Math.min(200, model.trees.length)) : 115);
     setMaxDepth(inferModelMaxDepth(model));
     setL2Lambda(model.l2Lambda ?? 220);
@@ -493,6 +495,7 @@ export const MlStrategyTab: React.FC<MlStrategyTabProps> = ({
           timeStopCandles,
           minAtrPct,
           minStretchPct,
+          max3BarMovePct,
           numTrees,
           learningRate: 1.0,
           maxDepth,
@@ -643,7 +646,7 @@ export const MlStrategyTab: React.FC<MlStrategyTabProps> = ({
               <span className="font-mono text-slate-200">
                 {activeModel.exchange.toUpperCase()} • {activeModel.timeframe}
               </span>{' '}
-              با لحاظ کارمزد کامل ورود/خروج (<span className="font-mono">0.06% + 0.06%</span>)، اسلیپیج استاپ (<span className="font-mono">0.04%</span>)، فیلتر کندل تریگر (<span className="font-mono">≤ 2×ATR</span>)، فیلتر بازارهای قفل‌شده و بررسی خودکار تایم‌فریم‌های بالاتر (<span className="font-mono">3×TF / 12×TF / 48×TF / 288×TF / EMA600</span>) در همه تایم‌فریم‌های <span className="font-mono">5m, 15m, 1h, 4h</span>.
+              با لحاظ کارمزد کامل ورود/خروج (<span className="font-mono">0.06% + 0.06%</span>)، اسلیپیج استاپ (<span className="font-mono">0.04%</span>){activeModel.max3BarMovePct && activeModel.max3BarMovePct > 0 ? (<>، فیلتر سقف حرکت ۳ کندل (<span className="font-mono">≤ {activeModel.max3BarMovePct}%</span>)</>) : null}، فیلتر بازارهای قفل‌شده و بررسی خودکار تایم‌فریم‌های بالاتر (<span className="font-mono">3×TF / 12×TF / 48×TF / 288×TF / EMA600</span>) در همه تایم‌فریم‌های <span className="font-mono">5m, 15m, 1h, 4h</span>.
             </p>
           </div>
 
@@ -1162,6 +1165,20 @@ export const MlStrategyTab: React.FC<MlStrategyTabProps> = ({
                 disabled={jobStatus.isRunning}
                 title="حداقل درصد ATR به قیمت برای ورود به مجموعه آموزش (مقدار v10: 0.30%)"
                 className="w-full rounded-lg bg-[#0b0e14] border border-slate-700/80 px-2 py-1.5 font-mono text-slate-100"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="text-[10px] text-slate-400">سقف حرکت ۳ کندل (%)</span>
+              <input
+                type="number"
+                step="0.5"
+                min={0}
+                max={100}
+                value={max3BarMovePct}
+                onChange={(e) => setMax3BarMovePct(Math.max(0, Number(e.target.value) || 0))}
+                disabled={jobStatus.isRunning}
+                title="حداکثر درصد تغییر قیمت در ۳ کندل اخیر برای جلوگیری از ورود روی پامپ/دامپ انفجاری (0 = غیرفعال، مقدار بهینه v12: 14%)"
+                className="w-full rounded-lg bg-[#0b0e14] border border-slate-700/80 px-2 py-1.5 font-mono text-cyan-200"
               />
             </label>
             <label className="space-y-1">

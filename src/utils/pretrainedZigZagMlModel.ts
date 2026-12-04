@@ -4508,6 +4508,7 @@ export const PRETRAINED_XT_5M_ML_MODEL_V12: ZigZagMlModel = {
   timeStopCandles: 150,
   minAtrPct: 0.3,
   minStretchPct: 4,
+  max3BarMovePct: 14,
   baseScore: 0,
   learningRate: 1,
   maxDepth: 1,
