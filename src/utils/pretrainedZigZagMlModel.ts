@@ -4509,6 +4509,7 @@ export const PRETRAINED_XT_5M_ML_MODEL_V12: ZigZagMlModel = {
   minAtrPct: 0.3,
   minStretchPct: 4,
   max3BarMovePct: 14,
+  maxAdverseVolDelta3: 0,
   baseScore: 0,
   learningRate: 1,
   maxDepth: 1,
@@ -4705,10 +4706,99 @@ export const PRETRAINED_XT_5M_ML_MODEL_V12: ZigZagMlModel = {
   ],
 };
 
+// v13 Pre-trained Institutional Model (v12 Dual-Side Downside-Sortino Core + Chaikin 3-Bar Volume-Delta Absorption Guard <= 0.72)
+// - Adds strictly causal 3-bar adverse Volume Delta absorption filter (<= 0.72) alongside 3-bar move cap (<= 14%) to block one-sided pump/dump trains (e.g. ARX/USDT & STABLE/USDT)
+// - Verified 471-symbol / 90-day XT 5m results: 309 signals, 88.03% WR, PF 6.24 (+167.20R) | 1-Pos Portfolio: 75t, 77.33% WR, +30.73R, PF 3.19, MaxDD 2.30R
+// - Strictly Future 30% OOS: 75 signals, 94.67% WR, PF 21.77 | 1-Pos Portfolio: 14t, 78.57% WR, +9.22R, PF 5.72, MaxDD 1.03R
+export const PRETRAINED_XT_5M_ML_MODEL_V13: ZigZagMlModel = {
+  ...PRETRAINED_XT_5M_ML_MODEL_V12,
+  id: "pretrained_xt_5m_zigzag_gbdt_v13",
+  name: "XT.COM 5m ZigZag ML v13 دوجهته (سورتینو + جذب حجم Chaikin + نقدینگی)",
+  version: 13,
+  datasetId: "range_xt_5m_1788457200000_1796236200000",
+  createdAt: "2026-12-06T06:00:00.000Z",
+  isDefault: false,
+  max3BarMovePct: 14,
+  maxAdverseVolDelta3: 0.72,
+  metrics: {
+    "totalSymbols": 471,
+    "totalEvents": 12103,
+    "train": {
+      "totalSignals": 150,
+      "winRate": 90.67,
+      "avgR": 0.5339,
+      "sumR": 80.09,
+      "profitFactor": 7.78,
+      "longCount": 124,
+      "longAvgR": 0.5006,
+      "shortCount": 26,
+      "shortAvgR": 0.6927,
+      "portfolioTrades": 32,
+      "portfolioWinRate": 87.5,
+      "portfolioSumR": 19.55,
+      "portfolioProfitFactor": 8.42,
+      "portfolioMaxDdR": 1.37
+    },
+    "validation": {
+      "totalSignals": 26,
+      "winRate": 76.92,
+      "avgR": 0.2279,
+      "sumR": 5.93,
+      "profitFactor": 2.06,
+      "longCount": 21,
+      "longAvgR": 0.1353,
+      "shortCount": 5,
+      "shortAvgR": 0.6171,
+      "portfolioTrades": 12,
+      "portfolioWinRate": 91.67,
+      "portfolioSumR": 7.8,
+      "portfolioProfitFactor": 8.53,
+      "portfolioMaxDdR": 1.04
+    },
+    "oos": {
+      "totalSignals": 75,
+      "winRate": 94.67,
+      "avgR": 0.8271,
+      "sumR": 62.04,
+      "profitFactor": 21.77,
+      "longCount": 71,
+      "longAvgR": 0.8108,
+      "shortCount": 4,
+      "shortAvgR": 1.1178,
+      "portfolioTrades": 14,
+      "portfolioWinRate": 78.57,
+      "portfolioSumR": 9.22,
+      "portfolioProfitFactor": 5.72,
+      "portfolioMaxDdR": 1.03
+    },
+    "unseenSymbolsOos": {
+      "totalSignals": 58,
+      "winRate": 77.59,
+      "avgR": 0.3303,
+      "sumR": 19.16,
+      "profitFactor": 2.66,
+      "longCount": 41,
+      "longAvgR": 0.4931,
+      "shortCount": 17,
+      "shortAvgR": -0.0624,
+      "portfolioTrades": 26,
+      "portfolioWinRate": 57.69,
+      "portfolioSumR": -2.2,
+      "portfolioProfitFactor": 0.79,
+      "portfolioMaxDdR": 4.69
+    }
+  },
+  discoveredPatterns: [
+    {"name":"جذب حجم و توقف فشار یک‌طرفه (Chaikin 3-Bar Vol Delta ≤ 0.72)","rule":"VolDelta3 Adverse ≤ 0.72 & 3-Bar Move ≤ 14%","category":"volume","trainCount":150,"trainWinRate":90.7,"trainAvgR":0.534,"trainPf":7.78,"oosCount":75,"oosWinRate":94.7,"oosAvgR":0.827,"oosPf":21.77},
+    ...PRETRAINED_XT_5M_ML_MODEL_V12.discoveredPatterns.slice(0, 5),
+  ],
+};
+
 export const PRETRAINED_ML_MODELS: ZigZagMlModel[] = [
   PRETRAINED_XT_5M_ML_MODEL,
   PRETRAINED_XT_5M_ML_MODEL_V11,
   PRETRAINED_XT_5M_ML_MODEL_V12,
+  PRETRAINED_XT_5M_ML_MODEL_V13,
 ];
 
 registerDefaultMlModelFactory(() => PRETRAINED_XT_5M_ML_MODEL);

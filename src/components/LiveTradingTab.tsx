@@ -77,6 +77,7 @@ import {
 } from '../services/database';
 import { formatPrice } from '../utils/indicators';
 import { getSymbolLotRule } from '../utils/exchangePrecision';
+import { setActiveMlModel } from '../utils/zigzagMlEngine';
 
 export function formatLivePnl(val: number): string {
   if (!val || val === 0) return '0.00';
@@ -1452,7 +1453,11 @@ export const LiveTradingTab: React.FC<LiveTradingTabProps> = ({
         exitCommissionPercent: 0.06,
         slSlippagePercent: 0.04,
         timeStopEnabled: true,
-        timeStopCandles: activeMlModelSummary?.timeStopCandles || 168,
+        timeStopCandles: activeMlModelSummary?.timeStopCandles || 150,
+        useAceLiquidityTarget: Boolean(activeMlModelSummary?.useAceLiquidityTarget),
+        acePivotLookbackCandles: activeMlModelSummary?.acePivotLookbackCandles ?? 360,
+        aceMinRR: activeMlModelSummary?.aceMinRR ?? 1.3,
+        aceMaxRR: activeMlModelSummary?.aceMaxRR ?? 2.8,
       });
 
       addLog(
@@ -2061,6 +2066,12 @@ export const LiveTradingTab: React.FC<LiveTradingTabProps> = ({
                       <span>• BE: <strong className="text-cyan-300">+{activeMlModelSummary.beTriggerR}R → +{activeMlModelSummary.beLockR}R</strong></span>
                       <span>• Time-Stop مدل ML: <strong className="text-cyan-300">{activeMlModelSummary.timeStopCandles}c</strong></span>
                       <span>• حداقل ATR/کشیدگی: <strong className="text-emerald-300">{activeMlModelSummary.minAtrPct}% / {activeMlModelSummary.minStretchPct}%</strong></span>
+                      {Number(activeMlModelSummary.max3BarMovePct || 0) > 0 && (
+                        <span>• سقف ۳ کندل: <strong className="text-amber-300">≤{activeMlModelSummary.max3BarMovePct}%</strong></span>
+                      )}
+                      {Number(activeMlModelSummary.maxAdverseVolDelta3 || 0) > 0 && (
+                        <span>• جذب حجم: <strong className="text-violet-300">≤{activeMlModelSummary.maxAdverseVolDelta3}</strong></span>
+                      )}
                     </>
                   ) : (
                     <>
@@ -2437,7 +2448,7 @@ export const LiveTradingTab: React.FC<LiveTradingTabProps> = ({
                   <div className="font-bold text-emerald-300 flex items-center gap-1.5">
                     <Sparkles className="w-4 h-4 text-emerald-400 shrink-0" />
                     <span>
-                      مدل فعال همگام‌شده: {activeMlModelSummary ? `${activeMlModelSummary.name} (v${activeMlModelSummary.version} • ${activeMlModelSummary.timeframe})` : 'ML v10 (5m)'} — دوجهته LONG/SHORT • کشیدگی ≥{activeMlModelSummary?.minStretchPct ?? 4.75}% • SL max({activeMlModelSummary?.minSlPct ?? 4.5}%, {activeMlModelSummary?.slAtrMult ?? 5.5}×ATR) • R:R پایه 1:{activeMlModelSummary?.targetRR ?? 1.6} • سر‌به‌سر +{activeMlModelSummary?.beTriggerR ?? 0.45}R→+{activeMlModelSummary?.beLockR ?? 0.15}R • Time-Stop {activeMlModelSummary?.timeStopCandles ?? 168} کندل
+                      مدل فعال همگام‌شده: {activeMlModelSummary ? `${activeMlModelSummary.name} (v${activeMlModelSummary.version} • ${activeMlModelSummary.timeframe})` : 'ML v10 (5m)'} — دوجهته LONG/SHORT • کشیدگی ≥{activeMlModelSummary?.minStretchPct ?? 4.75}%{Number(activeMlModelSummary?.max3BarMovePct || 0) > 0 ? ` • سقف ۳ کندل ≤${activeMlModelSummary.max3BarMovePct}%` : ''}{Number(activeMlModelSummary?.maxAdverseVolDelta3 || 0) > 0 ? ` • جذب حجم ≤${activeMlModelSummary.maxAdverseVolDelta3}` : ''} • SL max({activeMlModelSummary?.minSlPct ?? 4.5}%, {activeMlModelSummary?.slAtrMult ?? 5.5}×ATR) • R:R پایه 1:{activeMlModelSummary?.targetRR ?? 1.6} • سر‌به‌سر +{activeMlModelSummary?.beTriggerR ?? 0.45}R→+{activeMlModelSummary?.beLockR ?? 0.15}R • Time-Stop {activeMlModelSummary?.timeStopCandles ?? 168} کندل
                     </span>
                   </div>
                   <button
@@ -2451,7 +2462,7 @@ export const LiveTradingTab: React.FC<LiveTradingTabProps> = ({
                   </button>
                 </div>
 
-                {/* انتخاب مدل v10 / v11 / v12 و کلید تارگت هوشمند پیوت نقدینگی A/C/E */}
+                {/* انتخاب مدل v10 / v11 / v12 / v13 و کلید تارگت هوشمند پیوت نقدینگی A/C/E */}
                 <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-[#0d1420]/90 border border-emerald-500/30">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="text-[11px] font-bold text-amber-300">انتخاب نسخه مدل استراتژی ۴:</span>
@@ -2459,12 +2470,18 @@ export const LiveTradingTab: React.FC<LiveTradingTabProps> = ({
                       type="button"
                       onClick={async () => {
                         try {
-                          await fetch('/api/ml/activate-model', {
+                          const actRes = await fetch('/api/ml/activate-model', {
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({ modelId: 'pretrained_xt_5m_zigzag_gbdt_v10' }),
                           });
-                          await syncConfigToServer({ useAceLiquidityTarget: false });
+                          const actData = await actRes.json().catch(() => null);
+                          if (actData?.activeModel) {
+                            setActiveMlModel(actData.activeModel);
+                            window.dispatchEvent(new CustomEvent('ml-active-model-updated', { detail: actData.activeModel }));
+                          }
+                          setTimeStopCandles(168);
+                          await syncConfigToServer({ useAceLiquidityTarget: false, timeStopCandles: 168 });
                           await fetchServerScannerStatus();
                           showToast('✅ نسخه v10 (تارگت ثابت R:R = 1:1.60) فعال شد');
                         } catch {}
@@ -2481,16 +2498,23 @@ export const LiveTradingTab: React.FC<LiveTradingTabProps> = ({
                       type="button"
                       onClick={async () => {
                         try {
-                          await fetch('/api/ml/activate-model', {
+                          const actRes = await fetch('/api/ml/activate-model', {
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({ modelId: 'pretrained_xt_5m_zigzag_gbdt_v11' }),
                           });
+                          const actData = await actRes.json().catch(() => null);
+                          if (actData?.activeModel) {
+                            setActiveMlModel(actData.activeModel);
+                            window.dispatchEvent(new CustomEvent('ml-active-model-updated', { detail: actData.activeModel }));
+                          }
+                          setTimeStopCandles(168);
                           await syncConfigToServer({
                             useAceLiquidityTarget: true,
                             acePivotLookbackCandles: 300,
                             aceMinRR: 1.1,
                             aceMaxRR: 2.5,
+                            timeStopCandles: 168,
                           });
                           await fetchServerScannerStatus();
                           showToast('✅ نسخه v11 (تارگت هوشمند نقدینگی A/C/E در ۳۰۰ کندل • ۱.۱R تا ۲.۵R) فعال شد');
@@ -2508,16 +2532,23 @@ export const LiveTradingTab: React.FC<LiveTradingTabProps> = ({
                       type="button"
                       onClick={async () => {
                         try {
-                          await fetch('/api/ml/activate-model', {
+                          const actRes = await fetch('/api/ml/activate-model', {
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({ modelId: 'pretrained_xt_5m_zigzag_gbdt_v12' }),
                           });
+                          const actData = await actRes.json().catch(() => null);
+                          if (actData?.activeModel) {
+                            setActiveMlModel(actData.activeModel);
+                            window.dispatchEvent(new CustomEvent('ml-active-model-updated', { detail: actData.activeModel }));
+                          }
+                          setTimeStopCandles(150);
                           await syncConfigToServer({
                             useAceLiquidityTarget: true,
                             acePivotLookbackCandles: 360,
                             aceMinRR: 1.3,
                             aceMaxRR: 2.8,
+                            timeStopCandles: 150,
                           });
                           await fetchServerScannerStatus();
                           showToast('✅ نسخه v12 (سورتینو-تعدیل‌شده دوجهته + تارگت نقدینگی ۳۶۰ کندل • ۱.۳R تا ۲.۸R) فعال شد');
@@ -2530,6 +2561,40 @@ export const LiveTradingTab: React.FC<LiveTradingTabProps> = ({
                       }`}
                     >
                       v12: سورتینو + R² + نقدینگی (۳۶۰ کندل • ۱.۳R..۲.۸R)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          const actRes = await fetch('/api/ml/activate-model', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ modelId: 'pretrained_xt_5m_zigzag_gbdt_v13' }),
+                          });
+                          const actData = await actRes.json().catch(() => null);
+                          if (actData?.activeModel) {
+                            setActiveMlModel(actData.activeModel);
+                            window.dispatchEvent(new CustomEvent('ml-active-model-updated', { detail: actData.activeModel }));
+                          }
+                          setTimeStopCandles(150);
+                          await syncConfigToServer({
+                            useAceLiquidityTarget: true,
+                            acePivotLookbackCandles: 360,
+                            aceMinRR: 1.3,
+                            aceMaxRR: 2.8,
+                            timeStopCandles: 150,
+                          });
+                          await fetchServerScannerStatus();
+                          showToast('✅ نسخه v13 (سورتینو + جذب حجم Chaikin ≤ 0.72 + سقف ۳ کندل ≤ 14% + نقدینگی) فعال شد');
+                        } catch {}
+                      }}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-bold border cursor-pointer transition-colors ${
+                        activeMlModelSummary?.id === 'pretrained_xt_5m_zigzag_gbdt_v13'
+                          ? 'bg-violet-500/25 border-violet-400 text-violet-200'
+                          : 'bg-[#141c2b] border-slate-700 text-slate-300 hover:border-slate-500'
+                      }`}
+                    >
+                      v13: سورتینو + جذب حجم (≤0.72 • ۱.۳R..۲.۸R)
                     </button>
                   </div>
                   <span className="text-[10px] text-slate-400">

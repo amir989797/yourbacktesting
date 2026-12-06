@@ -48,6 +48,7 @@ import {
   PRETRAINED_XT_5M_ML_MODEL,
   PRETRAINED_XT_5M_ML_MODEL_V11,
   PRETRAINED_XT_5M_ML_MODEL_V12,
+  PRETRAINED_XT_5M_ML_MODEL_V13,
 } from '../../utils/pretrainedZigZagMlModel';
 
 export interface ManualBacktestTabProps {
@@ -328,13 +329,22 @@ export const ManualBacktestTab: React.FC<ManualBacktestTabProps> = ({
   const [activeMlId, setActiveMlId] = useState<string>(() => getActiveMlModel()?.id || PRETRAINED_XT_5M_ML_MODEL.id);
   const [activeMlName, setActiveMlName] = useState<string>(() => getActiveMlModel()?.name || PRETRAINED_XT_5M_ML_MODEL.name);
   const [activeMlUseAce, setActiveMlUseAce] = useState<boolean>(() => Boolean(getActiveMlModel()?.useAceLiquidityTarget));
-  const [activeMlAceMeta, setActiveMlAceMeta] = useState<{ lookback: number; minRR: number; maxRR: number; targetRR: number }>(() => {
+  const [activeMlAceMeta, setActiveMlAceMeta] = useState<{
+    lookback: number;
+    minRR: number;
+    maxRR: number;
+    targetRR: number;
+    max3BarMovePct: number;
+    maxAdverseVolDelta3: number;
+  }>(() => {
     const m = getActiveMlModel();
     return {
       lookback: m?.acePivotLookbackCandles ?? 300,
       minRR: m?.aceMinRR ?? 1.1,
       maxRR: m?.aceMaxRR ?? 2.5,
       targetRR: m?.targetRR ?? 1.6,
+      max3BarMovePct: m?.max3BarMovePct ?? 0,
+      maxAdverseVolDelta3: m?.maxAdverseVolDelta3 ?? 0,
     };
   });
   const [isSwitchingMl, setIsSwitchingMl] = useState<boolean>(false);
@@ -352,6 +362,8 @@ export const ManualBacktestTab: React.FC<ManualBacktestTabProps> = ({
           minRR: cur.aceMinRR ?? 1.1,
           maxRR: cur.aceMaxRR ?? 2.5,
           targetRR: cur.targetRR ?? 1.6,
+          max3BarMovePct: cur.max3BarMovePct ?? 0,
+          maxAdverseVolDelta3: cur.maxAdverseVolDelta3 ?? 0,
         });
       }
     };
@@ -373,6 +385,8 @@ export const ManualBacktestTab: React.FC<ManualBacktestTabProps> = ({
         minRR: targetModel.aceMinRR ?? 1.1,
         maxRR: targetModel.aceMaxRR ?? 2.5,
         targetRR: targetModel.targetRR ?? 1.6,
+        max3BarMovePct: targetModel.max3BarMovePct ?? 0,
+        maxAdverseVolDelta3: targetModel.maxAdverseVolDelta3 ?? 0,
       });
       await fetch('/api/ml/activate-model', {
         method: 'POST',
@@ -452,9 +466,22 @@ export const ManualBacktestTab: React.FC<ManualBacktestTabProps> = ({
                         >
                           v12 آماده (سورتینو + R² + نقدینگی)
                         </button>
+                        <button
+                          type="button"
+                          disabled={isScanning || isSwitchingMl}
+                          onClick={() => handleSwitchMlVersion(PRETRAINED_XT_5M_ML_MODEL_V13)}
+                          className={`px-2 py-0.5 rounded font-bold border cursor-pointer transition-colors ${
+                            activeMlId === PRETRAINED_XT_5M_ML_MODEL_V13.id
+                              ? 'bg-violet-500/30 border-violet-400 text-violet-100'
+                              : 'bg-[#131a26] border-slate-700 text-slate-300 hover:border-slate-500'
+                          }`}
+                          title="نسخه ۱۳: هسته سورتینو v12 + فیلتر جذب حجم Chaikin (≤ 0.72) + سقف حرکت ۳ کندل (≤ 14%)"
+                        >
+                          v13 آماده (سورتینو + جذب حجم ≤0.72)
+                        </button>
                       </div>
                       <div>
-                        تنظیمات زیگزاگ، حدضرر/تارگت، خروج زمانی و فیلتر ATR/کشیدگی مستقیماً از مدل ML فعال خوانده می‌شوند ({activeMlUseAce ? `تارگت نزدیک‌ترین پیوت نقدینگی A/C/E در ${activeMlAceMeta.lookback} کندل با بازه ${activeMlAceMeta.minRR}R تا ${activeMlAceMeta.maxRR}R` : `تارگت ثابت 1:${activeMlAceMeta.targetRR.toFixed(2)}`}).
+                        تنظیمات زیگزاگ، حدضرر/تارگت، خروج زمانی و فیلتر ATR/کشیدگی مستقیماً از مدل ML فعال خوانده می‌شوند ({activeMlUseAce ? `تارگت نزدیک‌ترین پیوت نقدینگی A/C/E در ${activeMlAceMeta.lookback} کندل با بازه ${activeMlAceMeta.minRR}R تا ${activeMlAceMeta.maxRR}R` : `تارگت ثابت 1:${activeMlAceMeta.targetRR.toFixed(2)}`}{activeMlAceMeta.max3BarMovePct > 0 ? ` • سقف حرکت ۳ کندل ≤ ${activeMlAceMeta.max3BarMovePct}%` : ''}{activeMlAceMeta.maxAdverseVolDelta3 > 0 ? ` • فیلتر جذب حجم ≤ ${activeMlAceMeta.maxAdverseVolDelta3}` : ''}).
                       </div>
                     </div>
                   )}
@@ -1542,7 +1569,7 @@ export const ManualBacktestTab: React.FC<ManualBacktestTabProps> = ({
                       </span>
                       {aceTotalTradesCount > 0 && (
                         <span className="text-slate-400 mr-1.5">
-                          ({((aceTargetedTradesCount / aceTotalTradesCount) * 100).toFixed(1)}٪ پیوت A/C/E · مابقی 1.60R)
+                          ({((aceTargetedTradesCount / aceTotalTradesCount) * 100).toFixed(1)}٪ پیوت A/C/E · مابقی {activeMlAceMeta.targetRR.toFixed(2)}R)
                         </span>
                       )}
                     </div>

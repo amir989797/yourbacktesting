@@ -25,6 +25,7 @@ import {
   PRETRAINED_XT_5M_ML_MODEL,
   PRETRAINED_XT_5M_ML_MODEL_V11,
   PRETRAINED_XT_5M_ML_MODEL_V12,
+  PRETRAINED_XT_5M_ML_MODEL_V13,
   PRETRAINED_ML_MODELS,
 } from '../../utils/pretrainedZigZagMlModel';
 
@@ -268,6 +269,7 @@ export const MlStrategyTab: React.FC<MlStrategyTabProps> = ({
   const [minAtrPct, setMinAtrPct] = useState(0.30);
   const [minStretchPct, setMinStretchPct] = useState(4.0);
   const [max3BarMovePct, setMax3BarMovePct] = useState(14);
+  const [maxAdverseVolDelta3, setMaxAdverseVolDelta3] = useState(0.72);
   const [numTrees, setNumTrees] = useState(115);
   const [maxDepth, setMaxDepth] = useState(1);
   const [l2Lambda, setL2Lambda] = useState(220);
@@ -332,6 +334,7 @@ export const MlStrategyTab: React.FC<MlStrategyTabProps> = ({
     setMinAtrPct(model.minAtrPct ?? 0.30);
     setMinStretchPct(model.minStretchPct ?? 4.75);
     setMax3BarMovePct(model.max3BarMovePct ?? 0);
+    setMaxAdverseVolDelta3(model.maxAdverseVolDelta3 ?? 0);
     setNumTrees(Array.isArray(model.trees) && model.trees.length > 0 ? Math.max(20, Math.min(200, model.trees.length)) : 115);
     setMaxDepth(inferModelMaxDepth(model));
     setL2Lambda(model.l2Lambda ?? 220);
@@ -496,6 +499,7 @@ export const MlStrategyTab: React.FC<MlStrategyTabProps> = ({
           minAtrPct,
           minStretchPct,
           max3BarMovePct,
+          maxAdverseVolDelta3,
           numTrees,
           learningRate: 1.0,
           maxDepth,
@@ -646,7 +650,7 @@ export const MlStrategyTab: React.FC<MlStrategyTabProps> = ({
               <span className="font-mono text-slate-200">
                 {activeModel.exchange.toUpperCase()} • {activeModel.timeframe}
               </span>{' '}
-              با لحاظ کارمزد کامل ورود/خروج (<span className="font-mono">0.06% + 0.06%</span>)، اسلیپیج استاپ (<span className="font-mono">0.04%</span>){activeModel.max3BarMovePct && activeModel.max3BarMovePct > 0 ? (<>، فیلتر سقف حرکت ۳ کندل (<span className="font-mono">≤ {activeModel.max3BarMovePct}%</span>)</>) : null}، فیلتر بازارهای قفل‌شده و بررسی خودکار تایم‌فریم‌های بالاتر (<span className="font-mono">3×TF / 12×TF / 48×TF / 288×TF / EMA600</span>) در همه تایم‌فریم‌های <span className="font-mono">5m, 15m, 1h, 4h</span>.
+              با لحاظ کارمزد کامل ورود/خروج (<span className="font-mono">0.06% + 0.06%</span>)، اسلیپیج استاپ (<span className="font-mono">0.04%</span>){activeModel.max3BarMovePct && activeModel.max3BarMovePct > 0 ? (<>، فیلتر سقف حرکت ۳ کندل (<span className="font-mono">≤ {activeModel.max3BarMovePct}%</span>)</>) : null}{activeModel.maxAdverseVolDelta3 && activeModel.maxAdverseVolDelta3 > 0 ? (<>، فیلتر دلتای حجم/جذب (<span className="font-mono">≤ {activeModel.maxAdverseVolDelta3}</span>)</>) : null}، فیلتر بازارهای قفل‌شده و بررسی خودکار تایم‌فریم‌های بالاتر (<span className="font-mono">3×TF / 12×TF / 48×TF / 288×TF / EMA600</span>) در همه تایم‌فریم‌های <span className="font-mono">5m, 15m, 1h, 4h</span>.
             </p>
           </div>
 
@@ -689,6 +693,19 @@ export const MlStrategyTab: React.FC<MlStrategyTabProps> = ({
               title="فعال‌سازی نسخه ۱۲ (سورتینو-تعدیل‌شده دوجهته، پایداری R² و اولسر پایین، تارگت نقدینگی ۳۶۰ کندل ۱.۳R..۲.۸R)"
             >
               نسخه v12 (سورتینو + R² + نقدینگی)
+            </button>
+            <button
+              type="button"
+              disabled={actionBusy === PRETRAINED_XT_5M_ML_MODEL_V13.id}
+              onClick={() => handleActivateModel(PRETRAINED_XT_5M_ML_MODEL_V13.id)}
+              className={`px-3 py-2 rounded-lg text-xs font-bold border transition-colors cursor-pointer ${
+                activeModel.id === PRETRAINED_XT_5M_ML_MODEL_V13.id
+                  ? 'bg-violet-500/25 border-violet-400 text-violet-200'
+                  : 'bg-[#1a2030] hover:bg-[#232b40] border-slate-700/80 text-slate-300'
+              }`}
+              title="فعال‌سازی نسخه ۱۳: هسته سورتینو v12 + فیلتر جذب حجم Chaikin (≤ 0.72) + سقف حرکت ۳ کندل (≤ 14%) + تارگت نقدینگی"
+            >
+              نسخه v13 (سورتینو + جذب حجم ≤0.72)
             </button>
             <button
               type="button"
@@ -1178,6 +1195,20 @@ export const MlStrategyTab: React.FC<MlStrategyTabProps> = ({
                 onChange={(e) => setMax3BarMovePct(Math.max(0, Number(e.target.value) || 0))}
                 disabled={jobStatus.isRunning}
                 title="حداکثر درصد تغییر قیمت در ۳ کندل اخیر برای جلوگیری از ورود روی پامپ/دامپ انفجاری (0 = غیرفعال، مقدار بهینه v12: 14%)"
+                className="w-full rounded-lg bg-[#0b0e14] border border-slate-700/80 px-2 py-1.5 font-mono text-cyan-200"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="text-[10px] text-slate-400">سقف دلتای حجم ۳ کندل (جذب)</span>
+              <input
+                type="number"
+                step="0.02"
+                min={0}
+                max={1}
+                value={maxAdverseVolDelta3}
+                onChange={(e) => setMaxAdverseVolDelta3(Math.max(0, Math.min(1, Number(e.target.value) || 0)))}
+                disabled={jobStatus.isRunning}
+                title="فیلتر دلتای حجم Chaikin در ۳ کندل اخیر؛ جلوگیری از ورود هنگام فشار حجم یک‌طرفه بدون جذب سفارش (0 = غیرفعال، مقدار بهینه v12: 0.72)"
                 className="w-full rounded-lg bg-[#0b0e14] border border-slate-700/80 px-2 py-1.5 font-mono text-cyan-200"
               />
             </label>

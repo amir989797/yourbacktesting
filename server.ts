@@ -4433,6 +4433,12 @@ function isExactStoredConfigMatch(
         ? storedCfg.useAceLiquidityTarget
         : Boolean(activeModel?.useAceLiquidityTarget);
     if (reqAceMode !== storedAceMode) return false;
+    const reqMax3Bar = Number(activeModel?.max3BarMovePct ?? 0) || 0;
+    const storedMax3Bar = Number(storedCfg.activeMlMax3BarMovePct ?? 0) || 0;
+    if (Math.abs(reqMax3Bar - storedMax3Bar) > 0.001) return false;
+    const reqVolDelta = Number(activeModel?.maxAdverseVolDelta3 ?? 0) || 0;
+    const storedVolDelta = Number(storedCfg.activeMlMaxAdverseVolDelta3 ?? 0) || 0;
+    if (Math.abs(reqVolDelta - storedVolDelta) > 0.0005) return false;
   }
 
   const numEq = (a: any, b: any, tol = 0.0005) => Math.abs(Number(a) - Number(b)) < tol;
@@ -5654,6 +5660,8 @@ async function runServerBacktestCycle(params: {
       engineVersion: ENGINE_PARITY_VERSION,
       activeMlModelId: strategyId === 'strategy_4_ml_zigzag' ? resolvedMlModel?.id : undefined,
       activeMlModelVersion: strategyId === 'strategy_4_ml_zigzag' ? resolvedMlModel?.version : undefined,
+      activeMlMax3BarMovePct: strategyId === 'strategy_4_ml_zigzag' ? (resolvedMlModel?.max3BarMovePct ?? 0) : undefined,
+      activeMlMaxAdverseVolDelta3: strategyId === 'strategy_4_ml_zigzag' ? (resolvedMlModel?.maxAdverseVolDelta3 ?? 0) : undefined,
       useAceLiquidityTarget: strategyId === 'strategy_4_ml_zigzag' ? resolvedUseAce : undefined,
       exchange: effectiveExchange,
       slSlippagePercent,
@@ -10028,6 +10036,8 @@ function getScannerPublicState() {
     timeStopCandles: number;
     minAtrPct: number;
     minStretchPct: number;
+    max3BarMovePct: number;
+    maxAdverseVolDelta3: number;
     scoreThreshold: number;
     useAceLiquidityTarget: boolean;
     acePivotLookbackCandles: number;
@@ -10055,6 +10065,8 @@ function getScannerPublicState() {
       timeStopCandles: mlModel.timeStopCandles || 144,
       minAtrPct: mlModel.minAtrPct,
       minStretchPct: mlModel.minStretchPct ?? (mlModel.version >= 3 ? 1.5 : mlModel.version >= 2 ? 4.0 : 0),
+      max3BarMovePct: mlModel.max3BarMovePct ?? 0,
+      maxAdverseVolDelta3: mlModel.maxAdverseVolDelta3 ?? 0,
       scoreThreshold: mlModel.scoreThreshold,
       useAceLiquidityTarget: Boolean(mlModel.useAceLiquidityTarget),
       acePivotLookbackCandles: mlModel.acePivotLookbackCandles ?? 300,
@@ -12472,7 +12484,12 @@ app.post('/api/ml/activate-model', async (req, res) => {
           await pool.query(
             `INSERT INTO ml_zigzag_models (id, name, exchange, timeframe, dataset_id, is_active, model_json, metrics_json, created_at, updated_at)
              VALUES ($1, $2, $3, $4, $5, TRUE, $6, $7, NOW(), NOW())
-             ON CONFLICT (id) DO UPDATE SET is_active = TRUE, updated_at = NOW()`,
+             ON CONFLICT (id) DO UPDATE SET
+               name = EXCLUDED.name,
+               model_json = EXCLUDED.model_json,
+               metrics_json = EXCLUDED.metrics_json,
+               is_active = TRUE,
+               updated_at = NOW()`,
             [
               matchedEmbedded.id,
               matchedEmbedded.name,
@@ -12490,11 +12507,18 @@ app.post('/api/ml/activate-model', async (req, res) => {
       serverScannerState.config.acePivotLookbackCandles = matchedEmbedded.acePivotLookbackCandles ?? 300;
       serverScannerState.config.aceMinRR = matchedEmbedded.aceMinRR ?? 0.8;
       serverScannerState.config.aceMaxRR = matchedEmbedded.aceMaxRR ?? 2.2;
+      if (matchedEmbedded.timeStopCandles && matchedEmbedded.timeStopCandles > 0) {
+        serverScannerState.config.timeStopCandles = matchedEmbedded.timeStopCandles;
+      }
       saveLiveConfigToDisk();
       if (serverScannerState.config.strategyId === 'strategy_4_ml_zigzag') {
+        const guardTag = [
+          matchedEmbedded.max3BarMovePct ? `حرکت۳کندل≤${matchedEmbedded.max3BarMovePct}%` : '',
+          matchedEmbedded.maxAdverseVolDelta3 ? `جذب‌حجم≤${matchedEmbedded.maxAdverseVolDelta3}` : '',
+        ].filter(Boolean).join(' • ');
         addServerScannerLog(
           'info',
-          `🧠 مدل فعال استراتژی ۴ در ترید زنده بروزرسانی شد: ${matchedEmbedded.name} (v${matchedEmbedded.version} • ${matchedEmbedded.timeframe} • ${matchedEmbedded.useAceLiquidityTarget ? 'تارگت پیوت نقدینگی A/C/E' : 'تارگت ثابت R:R'})`
+          `🧠 مدل فعال استراتژی ۴ در ترید زنده بروزرسانی شد: ${matchedEmbedded.name} (v${matchedEmbedded.version} • ${matchedEmbedded.timeframe} • ${matchedEmbedded.useAceLiquidityTarget ? 'تارگت پیوت نقدینگی A/C/E' : 'تارگت ثابت R:R'}${guardTag ? ` • ${guardTag}` : ''})`
         );
       }
       return res.json({ success: true, activeModel: matchedEmbedded });
@@ -12529,11 +12553,18 @@ app.post('/api/ml/activate-model', async (req, res) => {
     serverScannerState.config.acePivotLookbackCandles = parsed.acePivotLookbackCandles ?? 300;
     serverScannerState.config.aceMinRR = parsed.aceMinRR ?? 0.8;
     serverScannerState.config.aceMaxRR = parsed.aceMaxRR ?? 2.2;
+    if (parsed.timeStopCandles && parsed.timeStopCandles > 0) {
+      serverScannerState.config.timeStopCandles = parsed.timeStopCandles;
+    }
     saveLiveConfigToDisk();
     if (serverScannerState.config.strategyId === 'strategy_4_ml_zigzag') {
+      const guardTag = [
+        parsed.max3BarMovePct ? `حرکت۳کندل≤${parsed.max3BarMovePct}%` : '',
+        parsed.maxAdverseVolDelta3 ? `جذب‌حجم≤${parsed.maxAdverseVolDelta3}` : '',
+      ].filter(Boolean).join(' • ');
       addServerScannerLog(
         'info',
-        `🧠 مدل فعال استراتژی ۴ در ترید زنده بروزرسانی شد: ${parsed.name} (v${parsed.version} • ${parsed.timeframe || '5m'} • ${parsed.useAceLiquidityTarget ? 'تارگت پیوت نقدینگی A/C/E' : 'تارگت ثابت R:R'})`
+        `🧠 مدل فعال استراتژی ۴ در ترید زنده بروزرسانی شد: ${parsed.name} (v${parsed.version} • ${parsed.timeframe || '5m'} • ${parsed.useAceLiquidityTarget ? 'تارگت پیوت نقدینگی A/C/E' : 'تارگت ثابت R:R'}${guardTag ? ` • ${guardTag}` : ''})`
       );
     }
     res.json({ success: true, activeModel: parsed });
@@ -12580,7 +12611,7 @@ app.post('/api/ml/train-start', async (req, res) => {
   const body = req.body || {};
   const fallbackDs = serverBacktestState.datasetId || listLocalDatasets()[0]?.id || 'server_buffer_active';
   const datasetId: string = String(body.datasetId || fallbackDs);
-  const modelName: string = String(body.modelName || `مدل XT ZigZag ML v12 دوجهته (سورتینو) (${new Date().toLocaleDateString('fa-IR')})`).slice(0, 90);
+  const modelName: string = String(body.modelName || `مدل XT ZigZag ML v13 دوجهته (سورتینو + جذب حجم) (${new Date().toLocaleDateString('fa-IR')})`).slice(0, 90);
   const maxChunksToScan = Math.max(20, Math.min(1000, Number(body.maxChunks ?? 1000)));
   const zigzagParams: ZigZagMlParams = {
     atrPeriod: Math.max(5, Math.min(50, Number(body.atrPeriod ?? 17))),
@@ -12607,6 +12638,7 @@ app.post('/api/ml/train-start', async (req, res) => {
   const minAtrPct = Math.max(0.1, Math.min(2.0, Number(body.minAtrPct ?? 0.30)));
   const minStretchPct = Math.max(0, Math.min(15.0, Number(body.minStretchPct ?? 4.0)));
   const max3BarMovePct = Math.max(0, Math.min(100, Number(body.max3BarMovePct ?? 14)));
+  const maxAdverseVolDelta3 = Math.max(0, Math.min(1, Number(body.maxAdverseVolDelta3 ?? 0.72)));
   const numTrees = Math.max(20, Math.min(200, Number(body.numTrees ?? 120)));
   const learningRate = Math.max(0.01, Math.min(1.0, Number(body.learningRate ?? 1.0)));
   const maxDepth = Math.max(1, Math.min(4, Number(body.maxDepth ?? 1)));
@@ -12636,7 +12668,7 @@ app.post('/api/ml/train-start', async (req, res) => {
   mlTrainingState.logs = [];
   mlTrainingState.lastTrainedModelId = null;
   pushMlLog(
-    `شروع آموزش مدل «${modelName}» روی دیتاست ${datasetId} (SL=max(${minSlPct}%, ${slAtrMult}A), R:R=${targetRR.toFixed(1)}${useAceLiquidityTarget ? ` + تارگت نقدینگی A/C/E [${aceMinRR}R..${aceMaxRR}R / ${acePivotLookbackCandles} کندل]` : ''}, Stretch≥${minStretchPct}%${max3BarMovePct > 0 ? `, Max3Bar≤${max3BarMovePct}%` : ''}, Top ${topPercent}%)`
+    `شروع آموزش مدل «${modelName}» روی دیتاست ${datasetId} (SL=max(${minSlPct}%, ${slAtrMult}A), R:R=${targetRR.toFixed(1)}${useAceLiquidityTarget ? ` + تارگت نقدینگی A/C/E [${aceMinRR}R..${aceMaxRR}R / ${acePivotLookbackCandles} کندل]` : ''}, Stretch≥${minStretchPct}%${max3BarMovePct > 0 ? `, Max3Bar≤${max3BarMovePct}%` : ''}${maxAdverseVolDelta3 > 0 ? `, VolDelta3≤${maxAdverseVolDelta3}` : ''}, Top ${topPercent}%)`
   );
 
   res.json({ success: true, message: 'آموزش مدل در پس‌زمینه آغاز شد.' });
@@ -12750,7 +12782,8 @@ app.post('/api/ml/train-start', async (req, res) => {
             minStretchPct,
             timeframe,
             acePivotLookbackCandles,
-            max3BarMovePct
+            max3BarMovePct,
+            maxAdverseVolDelta3
           );
           for (const ev of evs) {
             const side: 1 | -1 = ev.side === 'BUY' ? 1 : -1;
@@ -12934,6 +12967,7 @@ app.post('/api/ml/train-start', async (req, res) => {
         minAtrPct,
         minStretchPct,
         max3BarMovePct,
+        maxAdverseVolDelta3,
         numTrees,
         learningRate,
         maxDepth,

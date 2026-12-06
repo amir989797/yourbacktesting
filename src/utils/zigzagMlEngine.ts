@@ -89,6 +89,12 @@ export const ML_FEATURES_META: MlFeatureMeta[] = [
   { index: 57, key: 'dist_from_ema50_signed_atr', labelFa: 'موقعیت ورود نسبت به EMA50 (واحد ATR)', category: 'structure', descriptionFa: 'فاصله جهت‌دار قیمت ورود تا EMA50 برحسب ATR جهت ورود نزدیک به ناحیه ارزش' },
   // v7 Causal Microstructure Extension (index 58; 100% scale-invariant & backward-compatible)
   { index: 58, key: 'dist_to_24h_extreme_atr', labelFa: 'فاصله پیوت P1 تا سقف/کف ۲۸۸×TF (ATR)', category: 'structure', descriptionFa: 'فاصله نقطه پیوت بازگشتی P1 تا اکسترمم ۲۴ ساعته برحسب ATR برای ورود دقیق در قله/دره ساختاری پیش از تخلیه کامل حرکت' },
+  // v12.5 Causal Exhaustion, Advanced RSI & Volume-Climax Absorption Extensions (indices 59..63; 100% backward-compatible)
+  { index: 59, key: 'effort_vs_result', labelFa: 'جذب حجم وایکاف (Effort vs Result)', category: 'volume', descriptionFa: 'نسبت حجم کندل به پیشرفت خالص بدنه جهت تشخیص جذب سفارش‌ها (Stopping Volume) در برابر شروع پامپ' },
+  { index: 60, key: 'vol_delta_3_adverse', labelFa: 'دلتای حجم ۳ کندلی خلاف جهت (Chaikin)', category: 'volume', descriptionFa: 'میانگین وزنی فشار خرید/فروش ۳ کندل اخیر؛ مقادیر بالای 0.72 نشانه فشار یک‌طرفه بدون جذب و خطر ادامه پامپ است' },
+  { index: 61, key: 'rsi_overext_bars_24', labelFa: 'ماندگاری اشباع RSI در ۲۴ کندل اخیر', category: 'structure', descriptionFa: 'نسبت کندل‌های ۲ ساعت اخیر که RSI در ناحیه اشباع بوده برای تفکیک روند پرقدرت از اسپایک مقطعی' },
+  { index: 62, key: 'connors_rsi_signed', labelFa: 'کانرز RSI ترکیبی (RSI3 + Streak + صدک)', category: 'structure', descriptionFa: 'شاخص اشباع کوتاه‌مدت ترکیبی از RSI(3)، توالی کندل‌های یک‌جهته و صدک بازده ۴۸ کندل اخیر' },
+  { index: 63, key: 'vwap48_ext_atr', labelFa: 'کشیدگی از VWAP چرخشی ۴۸ کندلی (ATR)', category: 'volume', descriptionFa: 'فاصله قیمت از میانگین وزنی حجم ۴ ساعته برحسب ATR برای سنجش کشیدگی واقعی نسبت به میانگین خریداران/فروشندگان' },
 ];
 
 export const ML_FEATURE_NAMES = ML_FEATURES_META.map(m => m.key);
@@ -161,6 +167,7 @@ export interface ZigZagMlModel {
   minAtrPct: number;
   minStretchPct?: number;
   max3BarMovePct?: number;
+  maxAdverseVolDelta3?: number;
   baseScore: number;
   learningRate: number;
   maxDepth?: number;
@@ -373,7 +380,8 @@ export function extractCausalZigZagEvents(
   minStretchPct = 4.0,
   _timeframe?: string,
   aceLookbackBars = 600,
-  max3BarMovePct = 0
+  max3BarMovePct = 0,
+  maxAdverseVolDelta3 = 0
 ): CausalZigZagEvent[] {
   const n = candles.length;
   const events: CausalZigZagEvent[] = [];
@@ -398,6 +406,7 @@ export function extractCausalZigZagEvents(
       : calculateATR(candles, params.atrPeriod).atrValues;
   const atr100 = calculateATR(candles, 100).atrValues;
   const rsiValues = calculateRSI(candles, 14);
+  const rsi3Values = calculateRSI(candles, 3);
   const ema50 = calcEma(candles, 50);
   const ema200 = calcEma(candles, 200);
   const ema600 = calcEma(candles, 600);
@@ -572,6 +581,23 @@ export function extractCausalZigZagEvents(
       continue;
     }
 
+    // Chaikin 3-bar Volume Delta / Absorption Guard:
+    // Rejects pure one-sided ignition pressure (no stopping/absorption volume yet, e.g. > 0.72 over last 3 bars)
+    let deltaSum3 = 0;
+    let volSum3 = 0;
+    for (let k = Math.max(0, i - 2); k <= i; k++) {
+      const ck = candles[k];
+      const rk = Math.max(1e-9, ck.high - ck.low);
+      const clv = ((ck.close - ck.low) - (ck.high - ck.close)) / rk;
+      const vk = ck.volume || 0;
+      deltaSum3 += clv * vk * (-revSide);
+      volSum3 += vk;
+    }
+    const volDelta3Adverse = volSum3 > 0 ? Math.max(-1, Math.min(1, deltaSum3 / volSum3)) : 0;
+    if (maxAdverseVolDelta3 > 0 && volDelta3Adverse > maxAdverseVolDelta3) {
+      continue;
+    }
+
     const snap = rawPivots.slice(-24).map(p => ({ ...p }));
     const legs = analyzeZigZagLegs(
       snap,
@@ -734,6 +760,48 @@ export function extractCausalZigZagEvents(
     const distFromEma50SignedAtr = Math.max(-25, Math.min(25, ((entry - ema50[i]) / atr) * revSide));
     const distTo24hExtremeAtr = Math.min(20, (isBuy ? Math.abs(P1.value - lo24) : Math.abs(hi24 - P1.value)) / atr);
 
+    // v12.5 Causal Exhaustion, Advanced RSI & Volume-Climax Absorption Features (indices 59..63)
+    const adverseBodyRatio = ((c.close - c.open) / cr) * (-revSide);
+    const progressAtr = Math.max(0.2, Math.abs(c.close - c.open) / Math.max(eps, atr));
+    const effortVsResult = Math.max(-5, Math.min(10, (confirmVolRatio / progressAtr) * (1 - Math.max(0, adverseBodyRatio))));
+
+    let rsiOverBars24 = 0;
+    const r24Start = Math.max(0, i - 24);
+    for (let k = r24Start; k < i; k++) {
+      const rk = rsiValues[k] ?? 50;
+      if (isBuy ? rk < 35 : rk > 65) rsiOverBars24++;
+    }
+    const rsiOverextBars24 = rsiOverBars24 / 24;
+
+    const r3Val = rsi3Values[i] ?? 50;
+    const r3Signed = isBuy ? 100 - r3Val : r3Val;
+    let consecStreak = 0;
+    for (let k = i; k >= Math.max(1, i - 12); k--) {
+      const chg = (candles[k].close - candles[k - 1].close) * (-revSide);
+      if (chg > 0) consecStreak++;
+      else break;
+    }
+    const curBarRet = i > 0 && candles[i - 1].close > 0 ? ((c.close - candles[i - 1].close) / candles[i - 1].close) * (-revSide) : 0;
+    let retRankCnt = 0;
+    const pctRankStart = Math.max(1, i - 48);
+    for (let k = pctRankStart; k < i; k++) {
+      const rk = candles[k - 1].close > 0 ? ((candles[k].close - candles[k - 1].close) / candles[k - 1].close) * (-revSide) : 0;
+      if (curBarRet > rk) retRankCnt++;
+    }
+    const connorsRsiSigned = (r3Signed + Math.min(100, consecStreak * 15) + (retRankCnt / Math.max(1, i - pctRankStart)) * 100) / 3;
+
+    let pvSum48 = 0;
+    let vwVolSum48 = 0;
+    for (let k = fbStart; k <= i; k++) {
+      const ck = candles[k];
+      const tp = (ck.high + ck.low + ck.close) / 3;
+      const vk = Math.max(eps, ck.volume || 0);
+      pvSum48 += tp * vk;
+      vwVolSum48 += vk;
+    }
+    const vwap48 = vwVolSum48 > 0 ? pvSum48 / vwVolSum48 : entry;
+    const vwap48ExtAtr = Math.max(-25, Math.min(40, ((entry - vwap48) / Math.max(eps, atr)) * (-revSide)));
+
     const features = new Float32Array([
       atrPct,
       Math.abs(entry - P1.value) / atr,
@@ -794,6 +862,11 @@ export function extractCausalZigZagEvents(
       pullbackVsStretch,
       distFromEma50SignedAtr,
       distTo24hExtremeAtr,
+      effortVsResult,
+      volDelta3Adverse,
+      rsiOverextBars24,
+      connorsRsiSigned,
+      vwap48ExtAtr,
     ]);
 
     // Causal Smart Liquidity Pivot candidates within past lookback candles (default 300):
@@ -934,6 +1007,7 @@ export interface MlTrainOptions {
   minAtrPct: number;
   minStretchPct?: number;
   max3BarMovePct?: number;
+  maxAdverseVolDelta3?: number;
   numTrees?: number;
   learningRate?: number;
   maxDepth?: number;
@@ -1634,6 +1708,7 @@ export function trainZigZagMlModel(
     minAtrPct: options.minAtrPct,
     minStretchPct: options.minStretchPct ?? 4.0,
     max3BarMovePct: options.max3BarMovePct ?? 14,
+    maxAdverseVolDelta3: options.maxAdverseVolDelta3 ?? 0.72,
     baseScore: Number(finalBaseScore.toFixed(5)),
     learningRate: lr,
     maxDepth,

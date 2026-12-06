@@ -1924,6 +1924,7 @@ export function runStrategy4MlBacktest(
   );
   const baseMax3BarMovePct = Math.max(0, Number(model.max3BarMovePct ?? 0) || 0);
   const effectiveMax3BarMovePct = baseMax3BarMovePct > 0 ? baseMax3BarMovePct * tfThresholdScale : 0;
+  const maxAdverseVolDelta3 = Math.max(0, Math.min(1, Number(model.maxAdverseVolDelta3 ?? 0) || 0));
 
   const events = extractCausalZigZagEvents(
     candles,
@@ -1934,7 +1935,8 @@ export function runStrategy4MlBacktest(
     effectiveMinStretchPct,
     activeTf,
     aceLookbackCandles,
-    effectiveMax3BarMovePct
+    effectiveMax3BarMovePct,
+    maxAdverseVolDelta3
   );
 
   if (events.length === 0) {
